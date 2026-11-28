@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.db import async_session
-from core.models import Membership, Organization, User
+from core.models import AccountOwner, Membership, Organization, User
 
 
 async def upsert_user(session: AsyncSession, sub: str, email: str, platform_admin: bool) -> User:
@@ -47,6 +47,17 @@ async def grant(
                 session.add(Membership(user_id=user.id, org_id=org.id, role=role))
             else:
                 membership.role = role
+
+            # Owning an account is recorded separately from tenant roles (see
+            # found_organization); without it the account API answers 404 to this user.
+            if role == "owner":
+                owns = await session.scalar(
+                    select(AccountOwner.id).where(
+                        AccountOwner.account_id == org.account_id, AccountOwner.user_id == user.id
+                    )
+                )
+                if owns is None:
+                    session.add(AccountOwner(account_id=org.account_id, user_id=user.id))
 
         await session.commit()
 
