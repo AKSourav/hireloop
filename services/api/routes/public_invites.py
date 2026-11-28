@@ -22,7 +22,14 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.db import get_session
-from core.invites import ExpiredInvite, InvalidInvite, InviteLink, is_expired, read_invite_token
+from core.invites import (
+    ExpiredInvite,
+    InvalidInvite,
+    InviteLink,
+    InvitesNotConfigured,
+    is_expired,
+    read_invite_token,
+)
 from core.livekit_rooms import candidate_join_token, create_room_and_dispatch
 from core.models import AuditEvent, Call, Organization
 from core.schemas import CallMode
@@ -66,6 +73,8 @@ def _link_from(token: str) -> InviteLink:
         raise HTTPException(status_code=410, detail="this invite has expired") from exc
     except InvalidInvite as exc:
         raise HTTPException(status_code=404, detail="invite not found") from exc
+    except InvitesNotConfigured as exc:
+        raise HTTPException(status_code=503, detail="invites are not configured on this server") from exc
 
 
 def _state(call: Call) -> InviteState:

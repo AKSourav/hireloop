@@ -41,6 +41,13 @@ def test_an_invalid_invite_token_is_not_found(client):
     assert client.post("/public/invites/not-a-token/join").status_code == 404
 
 
+def test_invite_links_without_a_signing_key_are_unavailable_not_a_crash(monkeypatch):
+    client = TestClient(build_app(monkeypatch, INTERNAL_API_TOKEN="tok", INVITE_SIGNING_KEY=""))
+
+    assert client.get("/public/invites/anything").status_code == 503
+    assert client.post("/public/invites/anything/join").status_code == 503
+
+
 def test_starting_a_screening_requires_a_bearer_token(client):
     org = "00000000-0000-0000-0000-0000000000aa"
     app_id = "00000000-0000-0000-0000-0000000000bb"
