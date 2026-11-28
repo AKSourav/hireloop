@@ -132,6 +132,29 @@ async function openFile(path, name) {
   return unwrap(await window.aihr.openFile(path, name));
 }
 
+// Re-reads a resume that failed (provider busy or out of credit, a timeout...). The stored PDF
+// is reused; extraction and scoring run again exactly as on upload.
+async function retryResume(resumeId) {
+  return api("POST", tenantPath(`/resumes/${resumeId}/retry`));
+}
+
+function retryButton(resumeId, onDone, label = "Retry") {
+  const btn = h("button", { class: "btn btn-sm", type: "button" }, label);
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    btn.textContent = "Retrying…";
+    try {
+      await retryResume(resumeId);
+      await onDone();
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = label;
+      if (err.status !== 401) toast(err.message, "bad");
+    }
+  });
+  return btn;
+}
+
 const readFiles = (list) =>
   Promise.all([...list].map(async (f) => ({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) })));
 
@@ -571,6 +594,7 @@ async function jobView(jobId) {
   const rules = can("job:read") ? await optional(api("GET", tenantPath(`/jobs/${jobId}/shortlist-rules`))) : null;
   const rulesValue = rules && !rules.missing ? rules.rules : null;
   const rankedCard = await jobCandidatesCard(job, rulesValue);
+  const failedCard = await failedResumesCard(job);
   const rulesCard = can("job:write") ? shortlistRulesCard(job, rulesValue) : null;
   const providerCard = await jobProviderCard(job);
 
@@ -582,6 +606,7 @@ async function jobView(jobId) {
         can("call:create") ? h("button", { class: "btn", onclick: () => startTestCall(job) }, "Test the AI agent") : null,
         h("button", { class: "btn", onclick: route }, "Refresh"))),
     candidates,
+    failedCard,
     rankedCard,
     rulesCard,
     providerCard,
@@ -625,6 +650,44 @@ async function startTestCall(job) {
       ? "The voice service isn't configured on this server."
       : err.message, "bad");
   }
+}
+
+async function failedResumesCard(job) {
+  if (!can("candidate:write")) return null;
+  const all = await optional(api("GET", tenantPath(`/jobs/${job.job_id}/resumes`)));
+  const failed = all && !all.missing ? all.filter((r) => r.status === "failed") : [];
+  if (!failed.length) return null;
+
+  const retryAll = h("button", { class: "btn btn-primary btn-sm", type: "button" }, `Retry all ${failed.length}`);
+  retryAll.addEventListener("click", async () => {
+    retryAll.disabled = true;
+    retryAll.textContent = "Retrying…";
+    let started = 0;
+    for (const r of failed) {
+      try { await retryResume(r.resume_id); started += 1; } catch (err) { if (err.status === 401) return; }
+    }
+    toast(`Reading ${started} resume(s) again. Scores appear as they finish.`, "ok");
+    route();
+  });
+
+  return h("div", { class: "card" },
+    h("div", { class: "card-head" },
+      h("h2", {}, `Resumes that couldn't be read (${failed.length})`),
+      failed.length > 1 ? retryAll : null),
+    h("table", { class: "table" },
+      h("thead", {}, h("tr", {}, ["File", "Reason", ""].map((t) => h("th", {}, t)))),
+      h("tbody", {}, failed.map((r) =>
+        h("tr", {},
+          h("td", {}, r.filename),
+          h("td", { class: "muted" }, r.error_detail || "Unknown error"),
+          h("td", { style: "text-align:right" }, retryButton(r.resume_id, async () => {
+            toast(`Reading ${r.filename} again.`, "ok");
+            route();
+          })))))),
+    h("div", { class: "card-body" },
+      h("p", { class: "hint", style: "margin:0" },
+        "Retrying reads the same PDF again: useful when the AI provider was busy or out of credit. " +
+        "Scanned, image-only PDFs will fail again; upload a text PDF instead.")));
 }
 
 async function jobCandidatesCard(job, rules) {
@@ -917,7 +980,7 @@ function uploadResumesForm(job) {
   const error = h("p", { class: "error" });
   const tbody = h("tbody");
   const table = h("table", { class: "table" },
-    h("thead", {}, h("tr", {}, ["File", "Status", "Detail"].map((t) => h("th", {}, t)))),
+    h("thead", {}, h("tr", {}, ["File", "Status", "Detail", ""].map((t) => h("th", {}, t)))),
     tbody);
   error.hidden = true;
   table.hidden = true;
@@ -929,7 +992,15 @@ function uploadResumesForm(job) {
       h("tr", {},
         h("td", {}, r.filename),
         h("td", {}, badge(r.status)),
-        h("td", { class: "muted" }, r.reason || r.error_detail || "—"))));
+        h("td", { class: "muted" }, r.reason || r.error_detail || "—"),
+        h("td", { style: "text-align:right" }, r.status === "failed" && r.resume_id
+          ? retryButton(r.resume_id, async () => {
+              toast(`Reading ${r.filename} again.`, "ok");
+              stopPolling();
+              state.pollTimer = setInterval(poll, 8000);
+              poll();
+            })
+          : null))));
     table.hidden = rows.length === 0;
   }
 
@@ -940,7 +1011,12 @@ function uploadResumesForm(job) {
       if (mine.length) draw(mine);
       if (mine.every((r) => r.status === "ready" || r.status === "failed")) {
         stopPolling();
-        toast("Resumes processed. They are ranked below.", "ok");
+        const failed = mine.filter((r) => r.status === "failed").length;
+        toast(failed
+          ? `Resumes processed: ${mine.length - failed} ranked below, ${failed} couldn't be read (retry them below).`
+          : "Resumes processed. They are ranked below.", failed ? "bad" : "ok");
+        // Re-render the job so the ranking and the failed-resumes card reflect the result.
+        setTimeout(route, 1500);
       }
     } catch (err) {
       stopPolling();
@@ -2079,8 +2155,14 @@ function resumeCardFor(app, resume) {
       h("div", { class: "card-body" },
         h("p", { class: "error" }, resume.error_detail || "This resume could not be read."),
         h("p", { class: "hint" },
-          "Scanned or image-only PDFs have no selectable text. Upload a text PDF instead."),
-        h("div", { class: "actions" }, viewPdfButton(app)),
+          "If the AI provider was busy or out of credit, retry. Scanned or image-only PDFs have no " +
+          "selectable text; upload a text PDF instead."),
+        h("div", { class: "actions" },
+          can("candidate:write") ? retryButton(resume.resume_id, async () => {
+            toast("Reading the resume again.", "ok");
+            route();
+          }, "Retry reading it") : null,
+          viewPdfButton(app)),
         attachResumeForm(app, true)));
   }
 
