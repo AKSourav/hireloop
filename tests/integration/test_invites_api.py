@@ -191,6 +191,32 @@ async def test_joining_dispatches_the_agent_once_and_signals_the_workflow(
     assert signals == [("signal", "call_joined", str(call.id))]
 
 
+async def test_a_finished_invite_reports_how_the_call_ended(client, session, two_tenants):
+    completed = await make_call(session, await new_application(session, two_tenants), status="completed")
+    callback = await make_call(
+        session,
+        await new_application(session, two_tenants),
+        status="callback_requested",
+        callback_at=in_hours(20),
+    )
+
+    done = (await client.get(f"/public/invites/{token_for(completed)}")).json()
+    later = (await client.get(f"/public/invites/{token_for(callback)}")).json()
+
+    assert (done["state"], done["outcome"], done["callback_at"]) == ("finished", "completed", None)
+    assert (later["state"], later["outcome"]) == ("finished", "callback_requested")
+    assert later["callback_at"] is not None
+
+
+async def test_an_open_invite_reports_no_outcome(client, session, application):
+    call = await make_call(session, application)
+
+    body = (await client.get(f"/public/invites/{token_for(call)}")).json()
+
+    assert body["outcome"] is None
+    assert body["callback_at"] is None
+
+
 async def test_a_finished_call_cannot_be_joined(client, session, application, dispatched):
     call = await make_call(session, application, status="completed")
 

@@ -36,6 +36,57 @@ def test_join_page_is_served_without_auth(client):
     assert response.headers["cache-control"] == "no-store"
 
 
+def test_join_page_is_locked_down(client):
+    response = client.get("/join/anything")
+    csp = response.headers["content-security-policy"]
+
+    assert "default-src 'none'" in csp
+    assert "script-src 'self' https://cdn.jsdelivr.net" in csp
+    assert "'unsafe-inline'" not in csp
+    assert "frame-ancestors 'none'" in csp
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert "microphone=(self)" in response.headers["permissions-policy"]
+
+
+def test_join_page_has_no_inline_code_and_pins_livekit(client):
+    html = client.get("/join/anything").text
+
+    assert "<style" not in html
+    assert "<script>" not in html
+    assert " on" not in html.replace(" only", "")  # no inline event handlers
+    assert 'integrity="sha384-' in html
+    assert 'src="/join/assets/join.js"' in html
+
+
+def test_join_assets_are_served_with_the_same_policy(client):
+    js = client.get("/join/assets/join.js")
+    css = client.get("/join/assets/join.css")
+
+    assert js.status_code == 200 and js.headers["content-type"].startswith("text/javascript")
+    assert css.status_code == 200 and css.headers["content-type"].startswith("text/css")
+    assert "default-src 'none'" in js.headers["content-security-policy"]
+
+
+def test_only_known_join_assets_are_served(client):
+    assert client.get("/join/assets/join.html").status_code == 404
+    assert client.get("/join/assets/..%2F..%2Fmain.py").status_code == 404
+
+
+def test_connect_src_follows_the_livekit_server(monkeypatch):
+    from services.api.routes.public_invites import join_page_headers
+
+    monkeypatch.setenv("LIVEKIT_URL", "wss://demo-abc.livekit.cloud")
+    get_settings.cache_clear()
+    assert "wss://*.livekit.cloud https://*.livekit.cloud" in join_page_headers()["Content-Security-Policy"]
+
+    monkeypatch.setenv("LIVEKIT_URL", "wss://rtc.example.com:7880")
+    get_settings.cache_clear()
+    policy = join_page_headers()["Content-Security-Policy"]
+    assert "wss://rtc.example.com:7880 https://rtc.example.com:7880" in policy
+    assert "livekit.cloud" not in policy
+
+
 def test_an_invalid_invite_token_is_not_found(client):
     assert client.get("/public/invites/not-a-token").status_code == 404
     assert client.post("/public/invites/not-a-token/join").status_code == 404
