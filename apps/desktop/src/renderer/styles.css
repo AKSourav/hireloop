@@ -221,3 +221,6 @@ textarea.input { min-height: 160px; resize: vertical; font: inherit; }
 .composer { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .composer textarea { resize: vertical; font-family: inherit; }
 .action-card { border-color: var(--accent); }
+.role-grid { display: grid; gap: 10px; margin-top: 6px; }
+.role-row { display: grid; grid-template-columns: 1fr 200px; gap: 16px; align-items: center; }
+@media (max-width: 720px) { .role-row { grid-template-columns: 1fr; gap: 6px; } }
