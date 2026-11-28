@@ -51,13 +51,19 @@ Coverage: every recruiter-facing endpoint on `main` is now used by the app. Thes
 
 Bugs 3 and 6–12 were found by the live end-to-end and k3d runs. Tests: three new integration tests cover bugs 1 and 2, and Anupam's test covers bug 6. Two existing assertions were loosened to tolerate the additive `org_name` field.
 
+### Follow-ups, now fixed
+
+- **Failed resumes can be retried.** `POST /tenants/{org}/resumes/{resume_id}/retry` (`candidate:write`) re-reads a failed resume from its stored PDF. The desktop app shows a "Resumes that couldn't be read" card on the job page (Retry and Retry all), a Retry button in the upload table and on the application's resume card, and refreshes the job when an upload finishes. Credit and rate limits themselves are left to the provider account.
+- **Failures read like sentences.** Provider errors (402 credit, 429, bad key, unknown model, timeouts, outages) are stored and shown as plain-language reasons with what to do next; the raw provider text stays in the worker log. Rows that failed earlier are translated when read.
+- **The candidate join page is locked down.** Its script and styles moved to `/join/assets/join.{js,css}`. The page and its assets are served with a CSP (`default-src 'none'`, scripts only from the API and jsDelivr, `connect-src` limited to the API and the configured LiveKit host), `Referrer-Policy: no-referrer` (the invite token is in the URL), `X-Frame-Options: DENY` and a microphone-only `Permissions-Policy`. `livekit-client` is pinned with Subresource Integrity.
+- **The closing screen follows the outcome.** `GET /public/invites/{token}` now returns `outcome` and `callback_at` once a call is over. After a callback request the page says when the fresh link will arrive; after a call that ended early it offers to start again.
+- **File pickers match the app.** The "Choose file" button uses the primary blue style.
+
 ### Found, not fixed here
 
 - **Recording consent was sometimes assumed, not asked** (one of two live calls; the other asked properly). With `openai/gpt-5.4-nano`, the agent called `recording_consent(granted=True)` after the candidate said "yes, now is a good time", and told them "I have your permission to record". Nothing is recorded today (`RECORDING_ENABLED=false`) and consent isn't persisted, so there's no impact yet. It must be fixed before Phase 6 (recording): either a stronger call model, or an agent that asks for consent as its own step and records it only on an explicit answer.
 - **"Goodbye reply timed out".** The agent's `end_call` waits up to 8 s for the goodbye speech to be created, and logged a timeout even though the goodbye was spoken. It's harmless, since the call still ends, but the event wiring in `HRScreenerAgent._end_session_after_reply` should be checked.
 
-- **The candidate join page has no Content-Security-Policy.** It is public and loads `livekit-client` from jsdelivr, so a CSP (script from jsdelivr plus a hash for the inline script, `connect-src` for the API and LiveKit) would limit what an injected script could do.
-- **The closing screen ignores the outcome.** After a callback request, the page still says "the hiring team will review the conversation"; "we'll call you back tomorrow at 11:00" would be clearer. The page would need the outcome, e.g. by polling `/public/invites/{token}` when the agent leaves.
 
 ## 4. Checklist: what you need for this to work
 
