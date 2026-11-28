@@ -117,7 +117,7 @@ async def test_the_founder_may_invite_into_their_new_tenant(client, session, mon
 
     assert response.status_code == 200
     assert response.json()["memberships"] == [
-        {"org_id": created["org_id"], "role": "recruiter"}
+        {"org_id": created["org_id"], "org_name": "Acme Fintech", "role": "recruiter"}
     ]
 
 
