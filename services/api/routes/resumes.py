@@ -12,8 +12,10 @@ from temporalio.exceptions import WorkflowAlreadyStartedError
 from core.db import get_session
 from core.models import Candidate, Job, Resume
 from core.permissions import Permission
+from core.provider_errors import friendly_resume_error
 from core.resumes import (
     EXTRACTING,
+    FAILED,
     MAX_RESUME_FILES,
     current_resume,
     rejection,
@@ -195,7 +197,7 @@ async def read_resume(
         filename=resume.filename,
         byte_size=resume.byte_size,
         status=resume.status,
-        error_detail=resume.error_detail,
+        error_detail=friendly_resume_error(resume.error_detail),
         data=resume.data,
         text=resume.text,
         created_at=resume.created_at,
@@ -245,8 +247,37 @@ async def list_job_resumes(
             candidate_id=row.candidate_id,
             filename=row.filename,
             status=row.status,
-            error_detail=row.error_detail,
+            error_detail=friendly_resume_error(row.error_detail),
             created_at=row.created_at,
         )
         for row in rows
     ]
+
+
+@router.post("/resumes/{resume_id}/retry", response_model=ResumeUploadOut, status_code=202)
+async def retry_resume(
+    resume_id: UUID,
+    context: TenantContext = Depends(require(Permission.CANDIDATE_WRITE)),
+    session: AsyncSession = Depends(get_session),
+) -> ResumeUploadOut:
+    """Read a failed resume again, e.g. after the AI provider was busy or out of credit.
+
+    The stored PDF is reused; extraction and scoring run exactly as on upload.
+    """
+    resume = await session.scalar(
+        select(Resume)
+        .where(Resume.id == resume_id, Resume.org_id == context.org_id)
+        .with_for_update()
+    )
+    if resume is None:
+        raise HTTPException(status_code=404, detail="not found")
+    if resume.status != FAILED:
+        raise HTTPException(status_code=409, detail="only a resume that failed can be retried")
+
+    resume.status = EXTRACTING
+    resume.error_detail = None
+    await session.commit()
+    await start_extraction([resume.id])
+    logger.info("resume extraction retried", extra={"resume_id": str(resume.id)})
+
+    return ResumeUploadOut(resume_id=resume.id, filename=resume.filename, status=EXTRACTING)

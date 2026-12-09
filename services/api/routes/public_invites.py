@@ -13,16 +13,24 @@ import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.db import get_session
-from core.invites import ExpiredInvite, InvalidInvite, InviteLink, is_expired, read_invite_token
+from core.invites import (
+    ExpiredInvite,
+    InvalidInvite,
+    InviteLink,
+    InvitesNotConfigured,
+    is_expired,
+    read_invite_token,
+)
 from core.livekit_rooms import candidate_join_token, create_room_and_dispatch
 from core.models import AuditEvent, Call, Organization
 from core.schemas import CallMode
@@ -33,7 +41,60 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["public"])
 
-JOIN_PAGE = Path(__file__).resolve().parent.parent / "static" / "join.html"
+STATIC = Path(__file__).resolve().parent.parent / "static"
+JOIN_PAGE = STATIC / "join.html"
+# The only files served next to the page; never a path taken from the request.
+JOIN_ASSETS = {
+    "join.js": "text/javascript; charset=utf-8",
+    "join.css": "text/css; charset=utf-8",
+}
+LIVEKIT_CDN = "https://cdn.jsdelivr.net"
+
+
+def _livekit_sources() -> str:
+    """connect-src entries for the configured LiveKit server.
+
+    LiveKit Cloud signals over wss and fetches region settings over https, and may move a
+    client to a regional host under the same domain, hence the wildcard for *.livekit.cloud.
+    """
+    url = urlparse(get_settings().livekit_url or "")
+    host = url.hostname or ""
+    if not host:
+        return ""
+    if host.endswith(".livekit.cloud"):
+        return "wss://*.livekit.cloud https://*.livekit.cloud"
+    secure = url.scheme in ("wss", "https")
+    origin = f"{host}:{url.port}" if url.port else host
+    return f"{'wss' if secure else 'ws'}://{origin} {'https' if secure else 'http'}://{origin}"
+
+
+def join_page_headers() -> dict[str, str]:
+    """Security headers for the public, unauthenticated candidate page.
+
+    The invite token is in the URL, so nothing may leak it (no Referer) and nothing but this
+    page's own script and the pinned LiveKit client may run on it.
+    """
+    policy = "; ".join(
+        [
+            "default-src 'none'",
+            f"script-src 'self' {LIVEKIT_CDN}",
+            "style-src 'self'",
+            f"connect-src 'self' {_livekit_sources()}".strip(),
+            "media-src 'self' blob: mediastream:",
+            "img-src 'self' data:",
+            "base-uri 'none'",
+            "form-action 'none'",
+            "frame-ancestors 'none'",
+        ]
+    )
+    return {
+        "Content-Security-Policy": policy,
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Permissions-Policy": "microphone=(self), camera=(), geolocation=()",
+        "Cache-Control": "no-store",
+    }
 
 JOINABLE = "invited"
 IN_PROGRESS = "in_progress"
@@ -51,6 +112,10 @@ class InviteOut(BaseModel):
     # True when the link the candidate opened was for an earlier invite and has been
     # resolved to their current one.
     forwarded: bool = False
+    # Once the call is over: how it ended (e.g. "completed", "callback_requested"), and when
+    # the candidate asked to be called back, so the join page can say what happens next.
+    outcome: str | None = None
+    callback_at: datetime | None = None
 
 
 class JoinOut(BaseModel):
@@ -66,6 +131,8 @@ def _link_from(token: str) -> InviteLink:
         raise HTTPException(status_code=410, detail="this invite has expired") from exc
     except InvalidInvite as exc:
         raise HTTPException(status_code=404, detail="invite not found") from exc
+    except InvitesNotConfigured as exc:
+        raise HTTPException(status_code=503, detail="invites are not configured on this server") from exc
 
 
 def _state(call: Call) -> InviteState:
@@ -138,7 +205,17 @@ async def _resolve(session: AsyncSession, token: str, lock: bool = False) -> tup
 
 @router.get("/join/{token}", response_class=HTMLResponse, include_in_schema=False)
 async def join_page(token: str) -> HTMLResponse:
-    return HTMLResponse(JOIN_PAGE.read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
+    return HTMLResponse(JOIN_PAGE.read_text(encoding="utf-8"), headers=join_page_headers())
+
+
+@router.get("/join/assets/{name}", include_in_schema=False)
+async def join_asset(name: str) -> Response:
+    media_type = JOIN_ASSETS.get(name)
+    if media_type is None:
+        raise HTTPException(status_code=404, detail="not found")
+    headers = join_page_headers()
+    headers["Cache-Control"] = "no-cache"
+    return Response((STATIC / name).read_bytes(), media_type=media_type, headers=headers)
 
 
 @router.get("/public/invites/{token}", response_model=InviteOut)
@@ -155,6 +232,8 @@ async def get_invite(token: str, session: AsyncSession = Depends(get_session)) -
         expires_at=call.invite_expires_at,
         max_minutes=int(job.question_plan.get("max_minutes", get_settings().max_call_duration_min)),
         forwarded=call.id != linked.id,
+        outcome=call.status if _state(call) == "finished" else None,
+        callback_at=call.callback_at if _state(call) == "finished" else None,
     )
 
 

@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.provider_errors import friendly_resume_error
 from core.models import Application, AuditEvent, Candidate, Job, Organization, Resume
 from core.providers import resolve_providers
 from core.resume_extractor import PROMPT_VERSION, extract_resume
@@ -123,8 +124,11 @@ async def fail_resume(session: AsyncSession, resume_id: UUID, reason: str) -> No
     if resume is None or resume.status != EXTRACTING:
         return
     resume.status = FAILED
-    resume.error_detail = reason
+    # People see the plain-language reason; the provider's raw words stay in the log.
+    resume.error_detail = friendly_resume_error(reason)
     await session.commit()
+    if resume.error_detail != reason:
+        logger.warning("resume failed", extra={"resume_id": str(resume_id), "provider_error": reason})
 
 
 async def _candidate_for(

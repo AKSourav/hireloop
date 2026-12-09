@@ -374,9 +374,9 @@ async def test_patch_reconciles_the_membership_set(client, session, two_tenants,
     )
 
     assert response.status_code == 200
-    assert response.json()["memberships"] == [
-        {"org_id": str(two_tenants["org_b"]), "role": "viewer"}
-    ]
+    assert [
+        {"org_id": m["org_id"], "role": m["role"]} for m in response.json()["memberships"]
+    ] == [{"org_id": str(two_tenants["org_b"]), "role": "viewer"}]
 
 
 async def test_you_cannot_demote_your_own_admin_membership(client, session, two_tenants, keycloak):
@@ -433,6 +433,71 @@ async def test_only_an_owner_may_create_a_tenant(client, session, two_tenants, k
 
     assert denied.status_code == 403
     assert allowed.status_code == 200
+
+
+async def test_members_show_only_this_accounts_memberships(
+    client, session, two_tenants, keycloak
+):
+    owner = await make_owner(session, two_tenants)
+    member = await make_user(session)
+    await grant(session, member, two_tenants["org_a"], "recruiter")
+    await grant(session, member, two_tenants["other_org"], "admin")
+
+    response = await client.get(
+        f"/accounts/{two_tenants['account']}/members", headers=header(owner)
+    )
+
+    assert response.status_code == 200
+    (row,) = [r for r in response.json() if r["user_id"] == str(member.id)]
+    assert [(m["org_id"], m["role"]) for m in row["memberships"]] == [
+        (str(two_tenants["org_a"]), "recruiter")
+    ]
+    assert row["memberships"][0]["org_name"].startswith("A-")
+
+
+async def test_a_member_listed_can_be_patched_back_unchanged(
+    client, session, two_tenants, keycloak
+):
+    owner = await make_owner(session, two_tenants)
+    member = await make_user(session)
+    await grant(session, member, two_tenants["org_a"], "recruiter")
+    await grant(session, member, two_tenants["other_org"], "admin")
+
+    listed = await client.get(f"/accounts/{two_tenants['account']}/members", headers=header(owner))
+    (row,) = [r for r in listed.json() if r["user_id"] == str(member.id)]
+    response = await client.patch(
+        f"/accounts/{two_tenants['account']}/members/{member.id}",
+        headers=header(owner),
+        json={"memberships": [{"org_id": m["org_id"], "role": m["role"]} for m in row["memberships"]]},
+    )
+
+    assert response.status_code == 200
+    held = {
+        (row.org_id, row.role)
+        for row in (
+            await session.scalars(select(Membership).where(Membership.user_id == member.id))
+        ).all()
+    }
+    assert held == {(two_tenants["org_a"], "recruiter"), (two_tenants["other_org"], "admin")}
+
+
+async def test_the_owner_can_open_a_tenant_they_just_created(
+    client, session, two_tenants, keycloak
+):
+    owner = await make_owner(session, two_tenants)
+
+    created = await client.post(
+        f"/accounts/{two_tenants['account']}/tenants",
+        headers=header(owner),
+        json={"name": f"New Tenant {uuid.uuid4()}"},
+    )
+    org_id = created.json()["org_id"]
+    me = await client.get("/me", headers=header(owner))
+    applications = await client.get(f"/tenants/{org_id}/applications", headers=header(owner))
+
+    assert created.status_code == 200
+    assert org_id in {m["org_id"] for m in me.json()["memberships"]}
+    assert applications.status_code == 200
 
 
 async def test_owning_one_tenant_does_not_widen_your_role_in_another(session, two_tenants):
