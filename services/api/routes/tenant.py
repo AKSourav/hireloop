@@ -14,6 +14,7 @@ from core.models import CallSummary as CallSummaryRow
 from core.models import Score
 from core.permissions import Permission
 from core.settings import get_settings
+from core.shortlist import SELF_TEST_STAGE
 from core.storage import Storage
 from services.api.authz import TenantContext, require
 
@@ -101,7 +102,10 @@ async def list_applications(
     applications = (
         await session.scalars(
             select(Application)
-            .where(Application.org_id == context.org_id)
+            .where(
+                Application.org_id == context.org_id,
+                Application.stage != SELF_TEST_STAGE,
+            )
             .order_by(Application.created_at.desc())
             .limit(limit)
             .offset(offset)

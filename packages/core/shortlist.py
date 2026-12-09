@@ -14,6 +14,11 @@ QUALIFIED_STAGE = "qualified"
 ADVANCEABLE_FROM = frozenset({"shortlisted"})
 MAX_RANKED = 1000
 
+# Applications created only to back a recruiter's own "test the AI agent" run (see
+# services/api/routes/test_calls.py). They are not real candidates and must never appear in a
+# recruiter-facing ranking or candidate list.
+SELF_TEST_STAGE = "self_test"
+
 
 def _latest(org_id: UUID, stage: str, name: str):
     return (
@@ -43,7 +48,11 @@ def ranked_select(org_id: UUID, job_id: UUID):
         )
         .outerjoin(resume, resume.c.application_id == Application.id)
         .outerjoin(call, call.c.application_id == Application.id)
-        .where(Application.org_id == org_id, Application.job_id == job_id)
+        .where(
+            Application.org_id == org_id,
+            Application.job_id == job_id,
+            Application.stage != SELF_TEST_STAGE,
+        )
         .order_by(*order)
     )
 

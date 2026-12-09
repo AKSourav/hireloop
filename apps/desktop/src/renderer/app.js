@@ -51,7 +51,7 @@ const STATUS_TONE = {
   busy: "bad", declined: "bad", unreachable: "bad",
   created: "ok", matched: "info", duplicate: "warn", invalid: "bad",
   awaiting_resume: "warn", extracting: "info", ready: "ok", rejected: "bad",
-  qualified: "ok", self_test: "info", shortlisted: "info",
+  qualified: "ok", shortlisted: "info",
 };
 const ACTIVE_STATUSES = new Set(["inviting", "invited", "in_progress", "ringing", "dispatching"]);
 const STATUS_LABEL = { invited: "invite sent", in_progress: "in call" };
@@ -249,7 +249,7 @@ function fillOrgSelect() {
   select.disabled = false;
 }
 
-const NAV = new Set(["assistant", "jobs", "applications", "providers", "secrets", "account"]);
+const NAV = new Set(["assistant", "jobs", "applications", "settings", "secrets"]);
 
 function setActiveNav(name) {
   for (const el of document.querySelectorAll("[data-nav]")) {
@@ -267,10 +267,8 @@ async function route() {
   try {
     if (parts[0] === "assistant") {
       await assistantView();
-    } else if (parts[0] === "providers") {
-      await providersView();
-    } else if (parts[0] === "account") {
-      await accountProvidersView();
+    } else if (parts[0] === "settings") {
+      await settingsView();
     } else if (parts[0] === "secrets") {
       await secretsView();
     } else if (parts[0] === "jobs" && parts[1] === "new") {
@@ -572,7 +570,6 @@ async function jobView(jobId) {
     h("div", { class: "page-head" },
       h("div", {}, h("h1", {}, job.title), h("div", { class: "sub" }, `Created ${fmtDateTime(job.created_at)}`)),
       h("div", { class: "toolbar" },
-        can("call:create") ? h("button", { class: "btn", onclick: () => startTestCall(job) }, "Test the AI agent") : null,
         h("button", { class: "btn", onclick: route }, "Refresh"))),
     candidates,
     rankedCard,
@@ -607,12 +604,38 @@ async function jobView(jobId) {
         : h("div", { class: "empty" }, "No FAQ answers.")));
 }
 
-async function startTestCall(job) {
+// Renders the test call's live-ish status inline in jobProviderCard. The test call is not
+// attached to any candidate or application (the backend no longer fakes one up for it), so
+// the only thing we can look up afterwards is the call itself.
+async function testCallStatusPanel(host, callId, joinUrl) {
+  const draw = async () => {
+    const call = await optional(api("GET", tenantPath(`/calls/${callId}`)));
+    host.replaceChildren(h("div", { class: "card", style: "margin-top:12px" },
+      h("div", { class: "card-head" },
+        h("h2", {}, "Test call"),
+        call.missing ? null : badge(call.status)),
+      h("div", { class: "card-body" },
+        call.missing
+          ? h("p", { class: "hint" }, "Status isn't available — the call may still be dispatching.")
+          : h("p", { class: "hint" },
+              `${call.call_mode === "email" ? "Email invite" : call.call_mode} · started ${fmtDateTime(call.created_at)}` +
+              (call.duration_seconds ? ` · ${fmtDuration(call.duration_seconds)}` : "")),
+        h("div", { class: "actions" },
+          h("button", { class: "btn btn-sm", onclick: () => window.open(joinUrl, "_blank") }, "Open join link"),
+          h("button", { class: "btn btn-sm", onclick: draw }, "Refresh status")))));
+  };
+  await draw();
+}
+
+async function startTestCall(job, host) {
+  host.replaceChildren(h("p", { class: "hint", style: "margin-top:12px" }, "Starting a test call…"));
   try {
     const res = await api("POST", tenantPath("/test-calls"), { job_id: job.job_id });
     toast("Opening a test call in your browser — you join as the candidate.", "ok");
     window.open(res.join_url, "_blank");
+    await testCallStatusPanel(host, res.call_id, res.join_url);
   } catch (err) {
+    host.replaceChildren();
     if (err.status === 401) return;
     toast(err.status === 503
       ? "The voice service isn't configured on this server."
@@ -1161,6 +1184,13 @@ const SLOTS = [
 const CUSTOM = "__custom__";
 const INHERIT = "";
 
+// Mirrors packages/core/providers.py DEFAULT_PROVIDER — the provider the server actually
+// falls back to per slot when neither the org nor the account overrides it. Catalogue key
+// order is not this: CATALOGUE["tts"]'s first key is "elevenlabs" but the server defaults
+// "tts" to "cartesia", so the platform-default guess must come from this map, not from
+// Object.keys(catalogue[slot])[0].
+const DEFAULT_PROVIDER = { stt: "deepgram", tts: "cartesia", llm_call: "openai", llm_summary: "openai" };
+
 let catalogue = null;
 async function loadCatalogue() {
   if (!catalogue) catalogue = await api("GET", "/provider-catalogue");
@@ -1200,7 +1230,7 @@ function picker(options, { value, blank }) {
   };
 }
 
-function slotEditor(slot, label, why, stored, secrets, inherited, blank) {
+function slotEditor(slot, label, why, stored, secrets, inherited, blank, onMark) {
   const entry = catalogue[slot] || {};
   const providerNames = Object.keys(entry);
   const badge = h("span", { class: "badge info" }, "Overridden");
@@ -1238,7 +1268,7 @@ function slotEditor(slot, label, why, stored, secrets, inherited, blank) {
   function mark() {
     const changed = Boolean(provider.read() || secret.read() || (value && value.read()) || baseUrl.value.trim());
     badge.hidden = !(blank === "Inherit" && changed);
-    countOverrides();
+    onMark();
   }
 
   provider.onChange(() => { drawValue(); mark(); });
@@ -1280,25 +1310,28 @@ function inheritedLabel(slot, inherited) {
   return parts.length ? `Inherited: ${parts.join(" · ")}` : "Inherited: platform default";
 }
 
-let editors = [];
-let overrideCounter = null;
-function countOverrides() {
-  if (!overrideCounter) return;
-  const n = editors.filter((e) => e.overridden()).length;
-  overrideCounter.textContent = n === 0 ? "Inheriting everything" : n === 1 ? "1 override" : `${n} overrides`;
-}
-
 function selectionFrom(list) {
   const out = {};
   SLOTS.forEach(([slot], i) => (out[slot] = list[i].read()));
   return out;
 }
 
+// Each slotCard keeps its own editors/overrideCounter rather than sharing module-level
+// state, because settingsView renders more than one slotCard on the same page — a shared
+// global here would make the second card's instance silently overwrite the first's, so
+// saving one card could persist the other card's field values instead.
 function slotCard(title, note, settings, secrets, inherited, blank, onSave, extraFoot) {
-  editors = SLOTS.map(([slot, label, why]) =>
-    slotEditor(slot, label, why, (settings.selection || {})[slot] || {}, secrets, inherited, blank));
+  let editors = [];
+  const overrideCounter = inherited ? h("span", { class: "badge info" }, "Inheriting everything") : null;
+  function countOverrides() {
+    if (!overrideCounter) return;
+    const n = editors.filter((e) => e.overridden()).length;
+    overrideCounter.textContent = n === 0 ? "Inheriting everything" : n === 1 ? "1 override" : `${n} overrides`;
+  }
 
-  overrideCounter = inherited ? h("span", { class: "badge info" }, "Inheriting everything") : null;
+  editors = SLOTS.map(([slot, label, why]) =>
+    slotEditor(slot, label, why, (settings.selection || {})[slot] || {}, secrets, inherited, blank, countOverrides));
+
   const error = h("p", { class: "error" });
   error.hidden = true;
   const save = h("button", { class: "btn btn-primary" }, "Save");
@@ -1422,12 +1455,66 @@ function ownerOnly(err) {
   render(h("div", { class: "card" }, h("div", { class: "empty" }, text)));
 }
 
-async function providersView() {
+// Per slot, per field: the org value wins if set, else the account value, else the
+// platform default baked into the server (packages/core/providers.py DEFAULT_PROVIDER).
+// Mirrors merge_slot()'s job-over-org precedence one tier up (org-over-account), so the
+// "Source" column here reports the same precedence the server actually resolves with.
+function effectiveField(org, account, field) {
+  if (org && org[field] != null && org[field] !== "") return [org[field], "Organization"];
+  if (account && account[field] != null && account[field] !== "") return [account[field], "Account"];
+  return [null, "Platform default"];
+}
+
+function effectiveOverviewCard(accountSelection, orgSelection, secrets) {
+  const secretLabel = (id) => {
+    if (!id) return h("span", { class: "muted" }, "platform key");
+    const found = secrets.find((s) => s.secret_id === id);
+    return found ? `${found.name} · ••••${found.last4}` : h("span", { class: "muted" }, "a deleted secret");
+  };
+  const tierBadge = (tier) =>
+    h("span", { class: `badge ${tier === "Organization" ? "info" : tier === "Account" ? "ok" : "warn"}` }, tier);
+
+  const rows = SLOTS.map(([slot, label]) => {
+    const org = orgSelection[slot] || {};
+    const account = accountSelection[slot] || {};
+    const [provider, providerTier] = effectiveField(org, account, "provider");
+    const chosenProvider = provider || DEFAULT_PROVIDER[slot];
+    const valueField = (catalogue[slot] && catalogue[slot][chosenProvider] && catalogue[slot][chosenProvider].field) || "model";
+    const [value, valueTier] = effectiveField(org, account, valueField);
+    const [secretId, secretTier] = effectiveField(org, account, "secret_id");
+
+    // Report whichever field is the most specific (closest-to-the-job) tier, since a slot's
+    // provider/model/secret can each be overridden independently.
+    const order = { Organization: 2, Account: 1, "Platform default": 0 };
+    const tier = [providerTier, valueTier, secretTier]
+      .reduce((best, t) => (order[t] > order[best] ? t : best), "Platform default");
+
+    return h("tr", {},
+      h("td", {}, label),
+      h("td", {}, provider ? `${provider}${value ? ` · ${value}` : ""}` : h("span", { class: "muted" }, "platform default")),
+      h("td", {}, secretLabel(secretId)),
+      h("td", {}, tierBadge(tier)));
+  });
+
+  return h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", {}, "What's in effect"),
+      h("span", { class: "muted" }, "for this organization")),
+    h("div", { class: "card-body" },
+      h("p", { class: "hint", style: "margin:0" },
+        "The value each slot resolves to right now, and which tier it comes from. A job can still " +
+        "override any of these from its own posting (see that job's “Voice and models” card).")),
+    h("table", { class: "table" },
+      h("thead", {}, h("tr", {}, ["Slot", "Effective value", "Secret", "Source"].map((t) => h("th", {}, t)))),
+      h("tbody", {}, rows)));
+}
+
+async function settingsView() {
   loading();
   await loadCatalogue();
-  let settings, secrets;
+  let account, org, secrets;
   try {
-    [settings, secrets] = await Promise.all([
+    [account, org, secrets] = await Promise.all([
+      api("GET", accountPath("/provider-settings")),
       api("GET", accountPath(`/tenants/${state.org.org_id}/provider-settings`)),
       api("GET", accountPath("/secrets")),
     ]);
@@ -1437,43 +1524,36 @@ async function providersView() {
 
   render(
     h("div", { class: "page-head" },
-      h("div", {}, h("h1", {}, "Providers"),
-        h("div", { class: "sub" }, `What ${state.org.org_name} screens with.`))),
+      h("div", {}, h("h1", {}, "Settings"),
+        h("div", { class: "sub" }, `Speech, voice and model providers for ${state.org.org_name}.`)),
+      h("div", { class: "toolbar" },
+        h("a", { class: "btn btn-sm", href: "#/secrets" }, "Manage secrets"))),
+    effectiveOverviewCard(account.selection, org.selection, secrets),
     slotCard(
       "Organization defaults",
       "Every job here inherits these. A blank field follows the account.",
-      settings, secrets, settings.inherited || {}, "Inherit",
+      org, secrets, org.inherited || {}, "Inherit",
       (body) => api("PUT", accountPath(`/tenants/${state.org.org_id}/provider-settings`), body)),
-    h("p", { class: "hint" }, "A single job can override any of these from its own posting."));
-}
-
-async function accountProvidersView() {
-  loading();
-  await loadCatalogue();
-  let settings, secrets;
-  try {
-    [settings, secrets] = await Promise.all([
-      api("GET", accountPath("/provider-settings")),
-      api("GET", accountPath("/secrets")),
-    ]);
-  } catch (err) {
-    return ownerOnly(err);
-  }
-
-  render(
-    h("div", { class: "page-head" },
-      h("div", {}, h("h1", {}, "Provider defaults"),
-        h("div", { class: "sub" }, "What every organization in the account starts from."))),
     slotCard(
       "Account defaults",
-      "An organization or a job overrides these field by field.",
-      settings, secrets, null, "Platform default",
-      (body) => api("PUT", accountPath("/provider-settings"), body)));
+      "The account-wide fallback. An organization or a job overrides these field by field.",
+      account, secrets, null, "Platform default",
+      (body) => api("PUT", accountPath("/provider-settings"), body)),
+    h("p", { class: "hint" }, "A single job can override any of these from its own posting."));
 }
 
 async function jobProviderCard(job) {
   await loadCatalogue();
   const host = h("div", {});
+  const testStatus = h("div", {});
+  // call:create (recruiters and up) and job:write (admins and up, required to read/edit a
+  // job's provider overrides) are separate permissions — a recruiter can run a test call
+  // without being able to see or change this role's provider settings, so the button must
+  // not live inside the try block below, which depends on job:write succeeding.
+  const testBtn = can("call:create")
+    ? h("button", { class: "btn", type: "button", onclick: () => startTestCall(job, testStatus) }, "Test the AI agent")
+    : null;
+
   try {
     const data = await api("GET", tenantPath(`/jobs/${job.job_id}/provider-settings`));
     host.replaceChildren(slotCard(
@@ -1483,15 +1563,18 @@ async function jobProviderCard(job) {
       data.secrets,
       data.inherited,
       "Inherit",
-      (body) => api("PUT", tenantPath(`/jobs/${job.job_id}/provider-settings`), body)));
+      (body) => api("PUT", tenantPath(`/jobs/${job.job_id}/provider-settings`), body),
+      testBtn));
   } catch (err) {
-    if (err.status === 403) {
-      host.replaceChildren(h("div", { class: "card" }, h("div", { class: "empty" },
-        "You don't have permission to change this role's providers.")));
-    } else if (err.status !== 401) {
-      host.replaceChildren(h("div", { class: "card" }, h("div", { class: "empty" }, err.message)));
-    }
+    if (err.status === 401) return host;
+    host.replaceChildren(h("div", { class: "card" },
+      h("div", { class: "card-head" }, h("h2", {}, "Voice and models")),
+      h("div", { class: "empty" }, err.status === 403
+        ? "You don't have permission to change this role's providers."
+        : err.message),
+      testBtn ? h("div", { class: "foot" }, h("div", { class: "actions" }, testBtn)) : null));
   }
+  if (testBtn) host.append(testStatus);
   return host;
 }
 

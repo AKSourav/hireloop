@@ -29,7 +29,7 @@ from core.models import (
 )
 from core.permissions import Permission
 from core.resumes import READY
-from core.shortlist import CALL_STAGE, RESUME_STAGE, qualifies, ranked_select, rules_of
+from core.shortlist import CALL_STAGE, RESUME_STAGE, SELF_TEST_STAGE, qualifies, ranked_select, rules_of
 
 MAX_PROPOSED = 10
 LIVE_CALL_STATUSES = {"dispatching", "ringing", "in_progress", "invited"}
@@ -176,6 +176,7 @@ async def search_candidates(session, org_id, actor_user_id, args: SearchCandidat
         .join(Candidate, Candidate.id == Application.candidate_id)
         .where(
             Application.org_id == org_id,
+            Application.stage != SELF_TEST_STAGE,
             or_(
                 Candidate.first_name.ilike(needle),
                 Candidate.last_name.ilike(needle),

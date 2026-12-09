@@ -2,7 +2,16 @@ import json
 
 import pytest
 
-from core.resume_extractor import BEGIN_FENCE, END_FENCE, MAX_ATTEMPTS, extract_resume
+from core.resume_extractor import (
+    BEGIN_FENCE,
+    END_FENCE,
+    MAX_ATTEMPTS,
+    extract_email,
+    extract_links,
+    extract_phone,
+    extract_resume,
+    render_extract_prompt,
+)
 
 
 def extract_json(**overrides) -> str:
@@ -111,25 +120,22 @@ async def test_a_link_that_is_not_http_is_dropped(fake_client):
     assert extract.links.other == ["https://blog.example.com"]
 
 
-async def test_an_oversized_skill_list_is_retried(fake_client):
-    client = fake_client([extract_json(skills=[f"skill-{i}" for i in range(80)]), extract_json()])
+async def test_an_oversized_skill_list_is_rejected_without_a_retry(fake_client):
+    client = fake_client([extract_json(skills=[f"skill-{i}" for i in range(80)])])
 
-    extract, _ = await extract_resume("Asha Rao")
+    with pytest.raises(ValueError, match="did not return a valid ResumeExtract"):
+        await extract_resume("Asha Rao")
 
-    assert len(client.calls) == 2
-    assert extract.skills == ["Python", "PostgreSQL"]
+    assert len(client.calls) == MAX_ATTEMPTS == 1
 
 
-async def test_an_invalid_response_is_retried_with_the_error(fake_client):
-    client = fake_client(["not json at all", extract_json()])
+async def test_an_invalid_response_raises_without_a_retry(fake_client):
+    client = fake_client(["not json at all"])
 
-    extract, _ = await extract_resume("Asha Rao")
+    with pytest.raises(ValueError, match="did not return a valid ResumeExtract"):
+        await extract_resume("Asha Rao")
 
-    assert extract.email == "asha.rao@example.com"
-    assert len(client.calls) == 2
-    repair = client.calls[1][-1]
-    assert repair["role"] == "user"
-    assert "That response was rejected" in repair["content"]
+    assert len(client.calls) == MAX_ATTEMPTS == 1
 
 
 async def test_a_persistently_invalid_response_raises(fake_client):
@@ -148,3 +154,99 @@ async def test_a_sparse_resume_still_extracts(fake_client):
     assert extract.first_name == ""
     assert extract.skills == []
     assert extract.total_years_experience is None
+
+
+# --- deterministic extraction -------------------------------------------
+
+
+def test_extract_email_finds_a_valid_address():
+    assert extract_email("Reach me at asha.rao@example.com, anytime.") == "asha.rao@example.com"
+
+
+def test_extract_email_returns_empty_when_absent():
+    assert extract_email("Asha Rao, backend engineer.") == ""
+
+
+def test_extract_phone_normalizes_a_bare_ten_digit_number():
+    assert extract_phone("Call 415-555-0199 for details") == "+14155550199"
+
+
+def test_extract_phone_keeps_an_explicit_country_code():
+    assert extract_phone("Phone: +91 98123 45678") == "+919812345678"
+
+
+def test_extract_phone_returns_none_when_nothing_confidently_parses():
+    assert extract_phone("Asha Rao, backend engineer.") is None
+
+
+def test_extract_links_finds_linkedin_and_github():
+    links = extract_links(
+        "Profiles: https://linkedin.com/in/asharao and github.com/asharao, "
+        "also check out asha.dev for more."
+    )
+
+    assert links.linkedin == "https://linkedin.com/in/asharao"
+    assert links.github == "https://github.com/asharao"
+
+
+# --- deterministic/LLM merge ---------------------------------------------
+
+
+async def test_deterministic_contact_fields_are_not_requested_from_the_llm(fake_client):
+    client = fake_client([extract_json(skills=[])])
+
+    await extract_resume(
+        "Asha Rao\nasha.rao@example.com | +1 415-555-0199 | https://linkedin.com/in/asharao"
+    )
+
+    system = client.calls[0][0]["content"]
+    assert '"email"' not in system
+    assert '"phone_e164"' not in system
+    assert '"links"' not in system
+
+
+async def test_deterministic_contact_fields_override_llm_hallucinations(fake_client):
+    fake_client(
+        [
+            extract_json(
+                email="wrong@example.com",
+                phone_e164="+10000000000",
+                links={"linkedin": "https://linkedin.com/in/someone-else"},
+            )
+        ]
+    )
+
+    extract, _ = await extract_resume(
+        "Asha Rao\nasha.rao@example.com | +1 415-555-0199 | https://linkedin.com/in/asharao"
+    )
+
+    assert extract.email == "asha.rao@example.com"
+    assert extract.phone_e164 == "+14155550199"
+    assert extract.links.linkedin == "https://linkedin.com/in/asharao"
+
+
+async def test_the_llm_value_is_used_when_the_regex_pass_finds_nothing(fake_client):
+    fake_client([extract_json()])
+
+    extract, _ = await extract_resume("Asha Rao, backend engineer.")
+
+    assert extract.email == "asha.rao@example.com"
+    assert extract.phone_e164 == "+919812345678"
+    assert extract.links.linkedin == "https://linkedin.com/in/asharao"
+
+
+def test_render_extract_prompt_omits_found_fields():
+    prompt = render_extract_prompt(need_email=False, need_phone=False, need_links=False)
+
+    assert '"email"' not in prompt
+    assert '"phone_e164"' not in prompt
+    assert '"links"' not in prompt
+    assert '"skills"' in prompt
+
+
+def test_render_extract_prompt_includes_missing_fields():
+    prompt = render_extract_prompt(need_email=True, need_phone=True, need_links=True)
+
+    assert '"email"' in prompt
+    assert '"phone_e164"' in prompt
+    assert '"links"' in prompt

@@ -169,6 +169,31 @@ async def test_the_rank_keeps_counting_on_the_second_page(client, session, two_t
     assert rows[0]["application_id"] == str(ranked["unscored"].id)
 
 
+async def test_a_self_test_application_is_excluded_from_the_ranking(
+    client, session, two_tenants, ranked
+):
+    org, job = two_tenants["org_a"], two_tenants["job_a"]
+    tester = await add_candidate(session, org, "SelfTest")
+    application = Application(
+        id=uuid.uuid4(),
+        org_id=org,
+        candidate_id=tester.id,
+        job_id=job,
+        stage="self_test",
+    )
+    session.add(application)
+    await session.flush()
+    sub = await make_member(session, org, "recruiter")
+
+    response = await client.get(
+        f"/tenants/{org}/jobs/{job}/candidates", headers=auth_header(sub)
+    )
+
+    assert response.status_code == 200
+    application_ids = {row["application_id"] for row in response.json()}
+    assert str(application.id) not in application_ids
+
+
 async def test_candidates_of_another_tenants_job_are_404(client, session, two_tenants, ranked):
     sub = await make_member(session, two_tenants["org_a"], "recruiter")
 
