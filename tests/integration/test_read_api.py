@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.db import get_session
-from core.models import Application, Call
+from core.models import Application, Call, Candidate
 from core.models import CallSummary as CallSummaryRow
 from core.models import Membership, Score, User
 from core.settings import get_settings
@@ -153,6 +153,40 @@ async def test_viewer_can_list_applications_with_scores(client, session, two_ten
     assert body[0]["overall_score"] == 0.82
     assert body[0]["stage"] == "shortlisted"
     assert body[0]["candidate_email"] == "asha@candidates.test"
+
+
+async def test_a_self_test_application_is_excluded_from_the_list(
+    client, session, two_tenants, seeded
+):
+    self_test_candidate = Candidate(
+        id=uuid.uuid4(),
+        org_id=two_tenants["org_a"],
+        first_name="Tester",
+        last_name="(self test)",
+        email="selftest-someone@candidates.test",
+    )
+    session.add(self_test_candidate)
+    await session.flush()
+    session.add(
+        Application(
+            id=uuid.uuid4(),
+            org_id=two_tenants["org_a"],
+            candidate_id=self_test_candidate.id,
+            job_id=two_tenants["job_a"],
+            stage="self_test",
+        )
+    )
+    await session.flush()
+    sub = await make_member(session, two_tenants["org_a"], "viewer")
+
+    response = await client.get(
+        f"/tenants/{two_tenants['org_a']}/applications", headers=auth_header(sub)
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == 1
+    assert body[0]["application_id"] == str(seeded["application"].id)
 
 
 async def test_applications_from_another_tenant_are_invisible(client, session, two_tenants, seeded):

@@ -20,6 +20,7 @@ from core.models import Application, AuditEvent, Call, Candidate, Job
 from core.permissions import Permission
 from core.schemas import CallMode
 from core.settings import get_settings
+from core.shortlist import SELF_TEST_STAGE
 from services.api.authz import TenantContext, require
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,17 @@ class TestCallOut(BaseModel):
 async def _self_test_candidate(
     session: AsyncSession, context: TenantContext
 ) -> Candidate:
+    """A placeholder, not a real candidate.
+
+    Call handling (packages/core/providers.py:resolve_providers via the job, plus
+    services/api/routes/internal_calls.py and public_invites.py) is built entirely around a
+    Call pointing at an Application pointing at a Candidate and a Job, so a self-test call still
+    needs rows in both tables for the LiveKit session, invite link and call-context lookups to
+    work unchanged. This row is deliberately inert: it is reused per (org, user) rather than
+    created fresh each time, is never scored, and its Application is always created with
+    stage=SELF_TEST_STAGE so recruiter-facing lists (list_applications in tenant.py,
+    ranked_select in core/shortlist.py) can and do filter it out.
+    """
     email = f"selftest-{context.user.id}@candidates.test"
     candidate = await session.scalar(
         select(Candidate).where(
@@ -101,7 +113,7 @@ async def start_test_call(
             org_id=context.org_id,
             candidate_id=candidate.id,
             job_id=job.id,
-            stage="self_test",
+            stage=SELF_TEST_STAGE,
         )
         session.add(application)
         await session.flush()
