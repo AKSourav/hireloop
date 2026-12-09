@@ -137,7 +137,7 @@ function createWindow() {
     height: 820,
     minWidth: 900,
     minHeight: 600,
-    title: "aihr",
+    title: "Hireloop",
     backgroundColor: "#f4f5f7",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),

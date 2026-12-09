@@ -50,7 +50,7 @@ class Settings(BaseSettings):
     smtp_username: str = ""
     smtp_password: str = ""
     smtp_starttls: bool = False
-    smtp_from: str = "aihr <no-reply@aihr.local>"
+    smtp_from: str = "Hireloop <no-reply@aihr.local>"
 
     assistant_retention_days: int = 30
 

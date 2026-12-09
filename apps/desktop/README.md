@@ -1,4 +1,4 @@
-# aihr desktop
+# hireloop desktop
 
 Recruiter app built with Electron. Use it to browse applications, open a candidate's screening calls, AI summaries and transcripts, and email a candidate a screening invite.
 

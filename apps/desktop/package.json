@@ -1,8 +1,9 @@
 {
-  "name": "aihr-desktop",
+  "name": "hireloop-desktop",
+  "productName": "Hireloop",
   "version": "0.1.0",
   "private": true,
-  "description": "Recruiter desktop app for aihr: review applications, screening calls and summaries, and send email screening invites.",
+  "description": "Recruiter desktop app for Hireloop: review applications, screening calls and summaries, and send email screening invites.",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
