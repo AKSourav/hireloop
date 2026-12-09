@@ -24,6 +24,10 @@ Docker Compose runs the application — including real login and real role enfor
 | `root` | `root` | platform admin, no membership |
 | `outsider` | `outsider` | none |
 
+### One Postgres, not two
+
+Keycloak does not get its own database container. Both Compose and the `deploy/local` k8s overlay run a single `postgres` instance holding two databases: `hr` (the app, owned by `app`) and `keycloak` (owned by a `keycloak` role on the same server). In Compose, `deploy/dev/postgres-init/001-keycloak-db.sql` creates the `keycloak` role and database and is mounted at `/docker-entrypoint-initdb.d`, which Postgres only runs **against an empty data directory** — it does not run on a volume that already has data in it. Anyone with an existing `pgdata` volume from before this change needs a one-time `docker compose down -v` (or `docker volume rm` of just `pgdata`) to pick it up. That's acceptable: local Postgres data is disposable dev state, and Keycloak already repopulates itself from `--import-realm` with no real users beyond the four fixed-ID local test users above. The k8s overlay reaches the same end state with a guarded `postStart` hook on the `postgres` Deployment instead, since it has no init-script mount point; the hook checks for the `keycloak` database before creating it, so it's harmless if it runs again within the pod's lifetime, and the Deployment uses `emptyDir` anyway so there's nothing to migrate across restarts.
+
 ### Known image constraints
 
 Both of these were hit while bringing the cluster up, and both are about image availability rather than configuration:
@@ -43,6 +47,7 @@ The public issuer and the internal key URL are deliberately different. `KC_HOSTN
 | --- | --- |
 | `keycloak/realm-aihr.json` | The deployable realm: clients and roles, no users and no password grant |
 | `dev/realm-aihr-local.json` | The local realm, shared by Compose and k3d: adds the CLI client and four fixed-ID users |
+| `dev/postgres-init/001-keycloak-db.sql` | Compose-only: creates the `keycloak` role and database on first init of the shared `postgres` volume |
 | `opa/policy.rego` | The authorization policy. Single source — kustomize generates the ConfigMap from this file |
 | `opa/policy_test.rego` | Policy tests, run by `opa test` in CI |
 | `k8s/opa.yaml` | OPA deployment and service, exposing ext_authz on gRPC 9191 |

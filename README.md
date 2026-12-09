@@ -53,11 +53,13 @@ Change `KC_HOSTNAME` without changing `KEYCLOAK_ISSUER_URL` and every token is r
 
 The admin console is at **http://localhost:8080** (`admin` / `admin`).
 
-The realm in `deploy/dev/realm-aihr-local.json` is imported **only when the realm does not already exist**, and Keycloak keeps it in a volume. After editing that file, drop the volume or the change is silently ignored:
+The realm in `deploy/dev/realm-aihr-local.json` is imported **only when the realm does not already exist**, and Keycloak keeps that state in its own `keycloak` database — which lives inside the same Postgres server and `pgdata` volume as the app's `hr` database (`keycloak-db` was folded into `postgres`; see `deploy/README.md`). After editing that file, drop the volume or the change is silently ignored. Because `keycloak` and `hr` now share one volume, there is no way to reset just the realm import without also wiping local application data:
 
 ```
-docker compose rm -sf keycloak keycloak-db && docker volume rm aihr_keycloakdata
+docker compose down -v && make dev
 ```
+
+`scripts/dev-up.sh` (what `make dev` runs) checks for a stale realm import and prints this same instruction when it finds one.
 
 ### What `make dev-verify` does not cover
 

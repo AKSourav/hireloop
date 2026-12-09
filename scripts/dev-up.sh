@@ -69,7 +69,7 @@ DESKTOP_CLIENT="$(curl -s -o /dev/null -w '%{http_code}' \
   "http://localhost:$KEYCLOAK_PORT/realms/aihr/protocol/openid-connect/auth?client_id=aihr-desktop&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A47823%2Fcallback&scope=openid")"
 [ "$DESKTOP_CLIENT" != "400" ] || warn \
   "the running realm has no aihr-desktop client, so 'make desktop' cannot sign in; recreate the volume:
-      docker compose rm -sf keycloak keycloak-db && docker volume rm aihr_keycloakdata && make dev"
+      docker compose down -v && make dev"
 
 say "Running migrations and seed"
 docker compose exec -T api alembic upgrade head

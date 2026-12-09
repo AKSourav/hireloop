@@ -16,7 +16,7 @@ Sign in as `recruiter` / `recruiter` (or `viewer` / `viewer`). Invite emails lan
 
 The app signs in at `http://localhost:8080`. Keycloak stamps that hostname into every token and the API expects it, so nothing outside Docker needs to resolve the `keycloak` service name — see the root README.
 
-The `aihr-desktop` client is in `deploy/dev/realm-aihr-local.json`. Keycloak imports the realm only when its volume is new, so on an existing stack, recreate the volume once: `docker compose rm -sf keycloak keycloak-db && docker volume rm aihr_keycloakdata && make dev`. `make dev` checks for this and tells you.
+The `aihr-desktop` client is in `deploy/dev/realm-aihr-local.json`. Keycloak imports the realm only when its database is new, and that database now lives in the shared `postgres` container's `pgdata` volume, so on an existing stack, recreate the whole volume once: `docker compose down -v && make dev`. `make dev` checks for this and tells you.
 
 The voice call itself also needs the provider keys in `.env` and `docker compose --profile agent up -d agent-worker`.
 

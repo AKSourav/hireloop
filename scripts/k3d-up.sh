@@ -49,7 +49,6 @@ docker build -q -f "$ROOT/services/temporal_worker/Dockerfile" -t aihr-worker:lo
 say "Pre-pulling third-party images on the host"
 THIRD_PARTY=(
   pgvector/pgvector:pg16
-  postgres:16
   redis:7-alpine
   chainguard/minio:latest
   temporalio/temporal:latest
@@ -85,7 +84,7 @@ kubectl kustomize --load-restrictor=LoadRestrictionsNone "$ROOT/deploy/local" | 
 
 say "Waiting for infrastructure"
 kubectl wait --for=condition=Available --timeout=5m -n "$NAMESPACE" \
-  deployment/postgres deployment/keycloak-db deployment/redis deployment/minio deployment/temporal
+  deployment/postgres deployment/redis deployment/minio deployment/temporal
 kubectl wait --for=condition=Available --timeout=10m -n "$NAMESPACE" deployment/keycloak
 kubectl wait --for=condition=Available --timeout=5m -n "$NAMESPACE" \
   deployment/aihr-api deployment/opa
