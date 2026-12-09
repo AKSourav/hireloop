@@ -1,0 +1,45 @@
+Problems:
+UI is very bad and the UI flow is also not good like keys management for LLM, TTS, SST and scoring
+Candidates profile import is broken. It requires too much LLM tokens(not feasible) need other feasible and easy to import method
+Test LLM should be a Button on Job Setting rather than a Candidate. Also need a better business discission on how the whole screen flow must work
+Also the whole repo uses so many services. create a different branch to fix it and use very litle microservice that can handle autn authz agents etc
+
+Understand my problems. and create a clear goals and list all the best skill u need to take business discission and create better UI.
+
+---
+
+## Clarified Goals
+
+1. Unify provider/key management UX (LLM, TTS, STT, scoring)
+   Problem: the three-tier config (Account → Organization → Job) is edited across four separate, disconnected screens (#/account, #/providers, #/secrets, plus an inline per-job card), all using the same repeated form with no indication of which tier actually wins for a given key.
+   Goal: Design one coherent settings flow that shows, per slot (STT/TTS/LLM-call/LLM-scoring), the effective value and which tier it's inherited from or overridden at — so a user can resolve "what key is actually in use" without hopping across four pages.
+
+2. Make candidate profile import cheap and reliable
+   Problem: the whole resume (up to 40k chars) is sent to the LLM in one call to extract every field, with full-conversation retries on failure — expensive and fragile.
+   Goal: Extract deterministic fields (email, phone, links) via parsing/regex before any LLM call, and reserve the LLM only for genuinely unstructured judgment (experience/education summarization, skill tagging), cutting both prompt size and retry cost.
+
+3. Move "Test LLM" onto Job Settings and rethink the screen flow
+   Problem: the test button already lives on the Job page, but running it creates a fake Candidate + Application record to execute the voice-pipeline test, polluting the real candidate list.
+   Goal: Run the test as an ephemeral session inside the existing per-job "Voice and models" settings card, with no candidate/application side effects. Decide (business call) whether the full STT+TTS+LLM pipeline test should remain the only option, or whether a lighter "validate credentials only" check should be added alongside it. Use this as the anchor to also rethink the overall navigation across Jobs/Applications/Providers/Secrets/Account so settings aren't split four ways.
+
+4. Cut service/infra sprawl down to a lean set that still covers auth, authz, and agents
+   Problem: only 3 custom microservices exist today (api, agent, temporal_worker) and they already share one low-duplication core library — but `docker-compose.yml` stands up 16 containers total, 13 of them third-party infra (Keycloak + DB, Temporal + init, 2x Postgres, MinIO + init, Redis, mailpit) plus OPA, just to cover auth/authz/workflow/storage.
+   Goal: On a separate branch from this work, evaluate replacing the heaviest third-party pieces (Keycloak+OPA for auth/authz, and possibly Temporal for workflow orchestration) with a smaller, self-hosted or embedded alternative that still cleanly separates auth, authz, and agent/voice-call concerns — without re-fragmenting `packages/core`. Decide which infra pieces are load-bearing (e.g. Temporal's durability guarantees for resume extraction/screening calls) versus accidental complexity that can be simplified or merged.
+
+## Skills Needed
+
+Human expertise/roles:
+- Product/UX design — to redesign the settings information architecture into one coherent flow
+- Information architecture / navigation design — deciding what's global vs. contextual (account/org defaults vs. job-level overrides)
+- LLM cost & prompt engineering — redesigning the resume-extraction prompt/pipeline to cut token spend
+- NLP / resume-parsing engineering — adding deterministic parsing (regex, dateparser) ahead of LLM calls
+- Backend/API design (FastAPI, Temporal) — reshaping the extract-resume workflow and test-call endpoint to match the new UX
+- Frontend engineering (Electron renderer, vanilla JS) — implementing the consolidated settings UI and relocated test action
+- Platform/DevOps & infra architecture — auditing which of the 16 docker-compose services are load-bearing vs. replaceable, and designing a leaner auth/authz/agent-hosting footprint (e.g. evaluating Keycloak+OPA vs. a lighter embedded auth/authz approach, and whether Temporal is worth keeping)
+
+Claude Code skills/agents to use for this work:
+- Plan agent — to design the settings-consolidation architecture, resume-extraction pipeline changes, and service-consolidation approach before implementation
+- Explore agent — to map current provider-config, resume-import, test-call, and service/infra code paths (already used to produce the findings above)
+- artifact-design (+ Artifact tool) — to mock up/prototype the redesigned settings UI before committing to code
+- code-review skill — to review the eventual implementation once changes land
+- simplify skill — to deduplicate the repeated SLOTS/provider-config form across the settings screens once consolidated
