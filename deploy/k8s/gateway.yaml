@@ -1,9 +1,26 @@
+# Envoy Gateway's default filter chain runs ext_authz before jwt_authn, so OPA would be asked
+# before the JWT is verified and before its `sub` is copied into x-jwt-sub: every request,
+# signed in or not, would reach OPA without a subject and be denied (403). Run OPA after it.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: aihr-proxy
+spec:
+  filterOrder:
+    - name: envoy.filters.http.ext_authz
+      after: envoy.filters.http.jwt_authn
+---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
   name: aihr
 spec:
   gatewayClassName: envoy-gateway
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: aihr-proxy
   listeners:
     - name: https
       protocol: HTTPS

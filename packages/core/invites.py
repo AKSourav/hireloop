@@ -22,10 +22,14 @@ class ExpiredInvite(InvalidInvite):
     pass
 
 
+class InvitesNotConfigured(RuntimeError):
+    """INVITE_SIGNING_KEY is missing or too short on this server."""
+
+
 def _signing_key() -> str:
     key = get_settings().invite_signing_key
     if len(key) < 32:
-        raise RuntimeError("INVITE_SIGNING_KEY must be set to at least 32 characters")
+        raise InvitesNotConfigured("INVITE_SIGNING_KEY must be set to at least 32 characters")
     return key
 
 

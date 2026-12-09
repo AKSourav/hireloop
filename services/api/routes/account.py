@@ -30,6 +30,7 @@ class InvitationRequest(BaseModel):
 
 class MembershipOut(BaseModel):
     org_id: UUID
+    org_name: str
     role: str
 
 
@@ -60,18 +61,26 @@ def requested_roles(memberships: list[MembershipGrant]) -> dict[UUID, str]:
     return {grant.org_id: grant.role for grant in memberships}
 
 
-async def member_out(session: AsyncSession, user: User) -> MemberOut:
+async def member_out(session: AsyncSession, user: User, account_id: UUID) -> MemberOut:
+    """A member as this account sees them: only their memberships in this account's tenants.
+
+    A user can belong to several accounts; another account's tenants are not this account's
+    business, and sending them back would also make a PATCH of the same set fail.
+    """
     rows = (
-        await session.scalars(
-            select(Membership)
+        await session.execute(
+            select(Membership.org_id, Membership.role, Organization.name)
             .join(Organization, Organization.id == Membership.org_id)
-            .where(Membership.user_id == user.id)
+            .where(Membership.user_id == user.id, Organization.account_id == account_id)
+            .order_by(Organization.name)
         )
     ).all()
     return MemberOut(
         user_id=user.id,
         email=user.email,
-        memberships=[MembershipOut(org_id=row.org_id, role=row.role) for row in rows],
+        memberships=[
+            MembershipOut(org_id=row.org_id, org_name=row.name, role=row.role) for row in rows
+        ],
     )
 
 
@@ -144,7 +153,7 @@ async def invite(
     await session.commit()
     await session.refresh(user)
 
-    member = await member_out(session, user)
+    member = await member_out(session, user, context.account_id)
     return InvitationResponse(**member.model_dump(), invitation_email_sent=email_sent)
 
 
@@ -163,7 +172,7 @@ async def list_members(
             .distinct()
         )
     ).all()
-    return [await member_out(session, user) for user in users]
+    return [await member_out(session, user, context.account_id) for user in users]
 
 
 async def member_of_account(session: AsyncSession, context: AccountContext, user_id: UUID) -> User:
@@ -217,7 +226,7 @@ async def replace_memberships(
     await reconcile(session, target, desired)
     await session.commit()
 
-    return await member_out(session, target)
+    return await member_out(session, target, context.account_id)
 
 
 @router.delete("/members/{user_id}", response_model=MemberOut)
@@ -240,7 +249,7 @@ async def revoke_memberships(
     )
     await session.commit()
 
-    return await member_out(session, target)
+    return await member_out(session, target, context.account_id)
 
 
 @router.post("/tenants", response_model=TenantResponse)
@@ -255,6 +264,10 @@ async def create_tenant(
 
     organization = Organization(account_id=context.account_id, name=body.name)
     session.add(organization)
+    await session.flush()
+    # Access to a tenant comes only from a membership, so without this the owner who just
+    # created it could not open it (404) and it would never appear in their /me.
+    session.add(Membership(user_id=context.user.id, org_id=organization.id, role=OWNER))
     await session.commit()
     await session.refresh(organization)
 

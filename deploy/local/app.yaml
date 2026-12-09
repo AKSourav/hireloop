@@ -26,6 +26,9 @@ data:
   KEYCLOAK_REALM: aihr
   KEYCLOAK_AUDIENCE: aihr-api
   DEV_ROUTES_ENABLED: "true"
+  # Local only. Email invites: links are signed with this key and open through the gateway.
+  INVITE_SIGNING_KEY: local-k3d-invite-signing-key-0123456789
+  PUBLIC_BASE_URL: http://localhost:8081
   CALL_MODE: web
 ---
 apiVersion: apps/v1

@@ -14,7 +14,7 @@ const config = {
 const auth = new KeycloakAuth(config);
 let mainWindow = null;
 
-const ALLOWED_METHODS = new Set(["GET", "POST", "PUT", "DELETE"]);
+const ALLOWED_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 
 async function send(method, apiPath, body, token) {
   try {

@@ -12,6 +12,7 @@ OWNER_SUB="66666666-6666-6666-6666-666666666666"
 
 say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 die() { printf '\033[1;31merror: %s\033[0m\n' "$*" >&2; exit 1; }
+warn() { printf '\033[1;33mwarning: %s\033[0m\n' "$*" >&2; }
 
 for tool in docker k3d kubectl helm; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is required but not installed"
@@ -68,7 +69,16 @@ for image in "${THIRD_PARTY[@]}"; do
 done
 
 say "Importing images into the cluster"
-k3d image import aihr-api:local aihr-worker:local "${PULLED[@]}" -c "$CLUSTER"
+# One image per import: a single batch fails as a whole on Docker's containerd image store
+# ("content digest ... not found" for a multi-platform image) while k3d still reports success,
+# leaving the cluster without the app images. Verify the two we build ourselves.
+for image in aihr-api:local aihr-worker:local "${PULLED[@]}"; do
+  k3d image import "$image" -c "$CLUSTER" >/dev/null 2>&1 || true
+done
+for image in aihr-api:local aihr-worker:local; do
+  docker exec "k3d-$CLUSTER-server-0" crictl inspecti "docker.io/library/$image" >/dev/null 2>&1 \
+    || die "$image did not reach the cluster; retry: k3d image import $image -c $CLUSTER"
+done
 
 say "Applying manifests"
 kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
@@ -86,8 +96,9 @@ say "Waiting for infrastructure"
 kubectl wait --for=condition=Available --timeout=5m -n "$NAMESPACE" \
   deployment/postgres deployment/redis deployment/minio deployment/temporal
 kubectl wait --for=condition=Available --timeout=10m -n "$NAMESPACE" deployment/keycloak
-kubectl wait --for=condition=Available --timeout=5m -n "$NAMESPACE" \
-  deployment/aihr-api deployment/opa
+# OPA becomes ready only once it has loaded its bundle, which the API builds from tables
+# that exist only after the migration below; so wait for OPA after migrating, not before.
+kubectl wait --for=condition=Available --timeout=5m -n "$NAMESPACE" deployment/aihr-api
 
 say "Creating the artifact bucket"
 kubectl exec -n "$NAMESPACE" deployment/minio -- \
@@ -97,6 +108,7 @@ kubectl exec -n "$NAMESPACE" deployment/minio -- \
 
 say "Running migrations and seed"
 kubectl exec -n "$NAMESPACE" deployment/aihr-api -- alembic upgrade head
+kubectl wait --for=condition=Available --timeout=5m -n "$NAMESPACE" deployment/opa
 kubectl exec -n "$NAMESPACE" deployment/aihr-api -- python -m scripts.seed
 
 say "Bootstrapping the account owner and the platform admin"
@@ -124,8 +136,25 @@ invite() {
     && printf '  invited %s as %s\n' "$1" "$2" \
     || printf '  \033[1;33mfailed\033[0m to invite %s\n' "$1"
 }
+# OPA polls its bundle every 10-20s, so grants made a moment ago are not yet known at the
+# edge: wait until it admits the owner before inviting, and until it knows the invited
+# users before declaring the cluster up (otherwise k3d-verify races the bundle).
+edge_status() {
+  curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" "http://localhost:$GATEWAY_PORT$2"
+}
+wait_for_edge() {
+  for _ in $(seq 1 40); do
+    [ "$(edge_status "$1" "$2")" = 200 ] && return 0
+    sleep 3
+  done
+  warn "the gateway still refuses $2 after 2 minutes; OPA may not have loaded its bundle"
+}
+wait_for_edge "$OWNER_TOKEN" "/accounts/$ACCOUNT_ID/members"
 invite recruiter@acme.test recruiter
 invite viewer@acme.test viewer
+RECRUITER_TOKEN="$(kubectl exec -n "$NAMESPACE" deployment/aihr-api -- \
+  python -m scripts.get_token --username recruiter --password recruiter)"
+wait_for_edge "$RECRUITER_TOKEN" "/tenants/$ORG_ID/applications"
 
 cat <<EOF
 

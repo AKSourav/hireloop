@@ -221,3 +221,17 @@ textarea.input { min-height: 160px; resize: vertical; font: inherit; }
 .composer { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .composer textarea { resize: vertical; font-family: inherit; }
 .action-card { border-color: var(--accent); }
+.role-grid { display: grid; gap: 10px; margin-top: 6px; }
+.role-row { display: grid; grid-template-columns: 1fr 200px; gap: 16px; align-items: center; }
+@media (max-width: 720px) { .role-row { grid-template-columns: 1fr; gap: 6px; } }
+
+/* File pickers: style the "Choose file" button like a primary button. */
+input[type="file"].input { padding: 6px; color: var(--muted); cursor: pointer; }
+input[type="file"]::file-selector-button {
+  font: inherit; font-weight: 600; font-size: 13px;
+  border: 0; border-radius: 7px; padding: 7px 14px; margin-right: 12px;
+  background: var(--accent); color: var(--accent-text); cursor: pointer;
+  transition: filter .15s ease;
+}
+input[type="file"]::file-selector-button:hover { filter: brightness(1.08); }
+input[type="file"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

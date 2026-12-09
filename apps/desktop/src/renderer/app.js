@@ -110,15 +110,18 @@ function unwrap(res) {
   return res.data;
 }
 
+const SENDERS = {
+  GET: (path) => window.aihr.get(path),
+  POST: (path, body) => window.aihr.post(path, body),
+  PUT: (path, body) => window.aihr.put(path, body),
+  PATCH: (path, body) => window.aihr.patch(path, body),
+  DELETE: (path) => window.aihr.del(path),
+};
+
 async function api(method, path, body) {
-  const res = method === "GET"
-    ? await window.aihr.get(path)
-    : method === "PUT"
-      ? await window.aihr.put(path, body)
-      : method === "DELETE"
-        ? await window.aihr.del(path)
-        : await window.aihr.post(path, body);
-  return unwrap(res);
+  const send = SENDERS[method];
+  if (!send) throw new ApiError(400, `unsupported method ${method}`);
+  return unwrap(await send(path, body));
 }
 
 async function upload(path, payload) {
@@ -127,6 +130,29 @@ async function upload(path, payload) {
 
 async function openFile(path, name) {
   return unwrap(await window.aihr.openFile(path, name));
+}
+
+// Re-reads a resume that failed (provider busy or out of credit, a timeout...). The stored PDF
+// is reused; extraction and scoring run again exactly as on upload.
+async function retryResume(resumeId) {
+  return api("POST", tenantPath(`/resumes/${resumeId}/retry`));
+}
+
+function retryButton(resumeId, onDone, label = "Retry") {
+  const btn = h("button", { class: "btn btn-sm", type: "button" }, label);
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    btn.textContent = "Retrying…";
+    try {
+      await retryResume(resumeId);
+      await onDone();
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = label;
+      if (err.status !== 401) toast(err.message, "bad");
+    }
+  });
+  return btn;
 }
 
 const readFiles = (list) =>
@@ -249,12 +275,14 @@ function fillOrgSelect() {
   select.disabled = false;
 }
 
-const NAV = new Set(["assistant", "jobs", "applications", "settings", "secrets"]);
+const NAV = new Set(["assistant", "jobs", "applications", "settings", "team", "secrets"]);
 
 function setActiveNav(name) {
   for (const el of document.querySelectorAll("[data-nav]")) {
     el.classList.toggle("active", el.getAttribute("data-nav") === name);
   }
+  const team = document.querySelector('[data-nav="team"]');
+  if (team) team.hidden = !can("user:invite");
 }
 
 async function route() {
@@ -269,6 +297,8 @@ async function route() {
       await assistantView();
     } else if (parts[0] === "settings") {
       await settingsView();
+    } else if (parts[0] === "team") {
+      await teamView();
     } else if (parts[0] === "secrets") {
       await secretsView();
     } else if (parts[0] === "jobs" && parts[1] === "new") {
@@ -562,6 +592,7 @@ async function jobView(jobId) {
   const rules = can("job:read") ? await optional(api("GET", tenantPath(`/jobs/${jobId}/shortlist-rules`))) : null;
   const rulesValue = rules && !rules.missing ? rules.rules : null;
   const rankedCard = await jobCandidatesCard(job, rulesValue);
+  const failedCard = await failedResumesCard(job);
   const rulesCard = can("job:write") ? shortlistRulesCard(job, rulesValue) : null;
   const providerCard = await jobProviderCard(job);
 
@@ -572,6 +603,7 @@ async function jobView(jobId) {
       h("div", { class: "toolbar" },
         h("button", { class: "btn", onclick: route }, "Refresh"))),
     candidates,
+    failedCard,
     rankedCard,
     rulesCard,
     providerCard,
@@ -641,6 +673,44 @@ async function startTestCall(job, host) {
       ? "The voice service isn't configured on this server."
       : err.message, "bad");
   }
+}
+
+async function failedResumesCard(job) {
+  if (!can("candidate:write")) return null;
+  const all = await optional(api("GET", tenantPath(`/jobs/${job.job_id}/resumes`)));
+  const failed = all && !all.missing ? all.filter((r) => r.status === "failed") : [];
+  if (!failed.length) return null;
+
+  const retryAll = h("button", { class: "btn btn-primary btn-sm", type: "button" }, `Retry all ${failed.length}`);
+  retryAll.addEventListener("click", async () => {
+    retryAll.disabled = true;
+    retryAll.textContent = "Retrying…";
+    let started = 0;
+    for (const r of failed) {
+      try { await retryResume(r.resume_id); started += 1; } catch (err) { if (err.status === 401) return; }
+    }
+    toast(`Reading ${started} resume(s) again. Scores appear as they finish.`, "ok");
+    route();
+  });
+
+  return h("div", { class: "card" },
+    h("div", { class: "card-head" },
+      h("h2", {}, `Resumes that couldn't be read (${failed.length})`),
+      failed.length > 1 ? retryAll : null),
+    h("table", { class: "table" },
+      h("thead", {}, h("tr", {}, ["File", "Reason", ""].map((t) => h("th", {}, t)))),
+      h("tbody", {}, failed.map((r) =>
+        h("tr", {},
+          h("td", {}, r.filename),
+          h("td", { class: "muted" }, r.error_detail || "Unknown error"),
+          h("td", { style: "text-align:right" }, retryButton(r.resume_id, async () => {
+            toast(`Reading ${r.filename} again.`, "ok");
+            route();
+          })))))),
+    h("div", { class: "card-body" },
+      h("p", { class: "hint", style: "margin:0" },
+        "Retrying reads the same PDF again: useful when the AI provider was busy or out of credit. " +
+        "Scanned, image-only PDFs will fail again; upload a text PDF instead.")));
 }
 
 async function jobCandidatesCard(job, rules) {
@@ -933,7 +1003,7 @@ function uploadResumesForm(job) {
   const error = h("p", { class: "error" });
   const tbody = h("tbody");
   const table = h("table", { class: "table" },
-    h("thead", {}, h("tr", {}, ["File", "Status", "Detail"].map((t) => h("th", {}, t)))),
+    h("thead", {}, h("tr", {}, ["File", "Status", "Detail", ""].map((t) => h("th", {}, t)))),
     tbody);
   error.hidden = true;
   table.hidden = true;
@@ -945,7 +1015,15 @@ function uploadResumesForm(job) {
       h("tr", {},
         h("td", {}, r.filename),
         h("td", {}, badge(r.status)),
-        h("td", { class: "muted" }, r.reason || r.error_detail || "—"))));
+        h("td", { class: "muted" }, r.reason || r.error_detail || "—"),
+        h("td", { style: "text-align:right" }, r.status === "failed" && r.resume_id
+          ? retryButton(r.resume_id, async () => {
+              toast(`Reading ${r.filename} again.`, "ok");
+              stopPolling();
+              state.pollTimer = setInterval(poll, 8000);
+              poll();
+            })
+          : null))));
     table.hidden = rows.length === 0;
   }
 
@@ -956,7 +1034,12 @@ function uploadResumesForm(job) {
       if (mine.length) draw(mine);
       if (mine.every((r) => r.status === "ready" || r.status === "failed")) {
         stopPolling();
-        toast("Resumes processed. They are ranked below.", "ok");
+        const failed = mine.filter((r) => r.status === "failed").length;
+        toast(failed
+          ? `Resumes processed: ${mine.length - failed} ranked below, ${failed} couldn't be read (retry them below).`
+          : "Resumes processed. They are ranked below.", failed ? "bad" : "ok");
+        // Re-render the job so the ranking and the failed-resumes card reflect the result.
+        setTimeout(route, 1500);
       }
     } catch (err) {
       stopPolling();
@@ -1406,11 +1489,59 @@ async function secretsView() {
       h("div", { class: "actions", style: "margin-top:12px" }, create),
       error));
 
+  // Rotate or rename: the secret keeps its id, so every provider slot that uses it follows.
+  const replaceCard = h("div", { class: "card" });
+  replaceCard.hidden = true;
+
+  function openReplace(row) {
+    const newName = h("input", { class: "input", maxlength: "120" });
+    newName.value = row.name;
+    const newValue = h("input", { class: "input", type: "password", autocomplete: "off", placeholder: "Paste the new key (leave empty to keep it)" });
+    const replaceError = h("p", { class: "error" });
+    replaceError.hidden = true;
+    const save = h("button", { class: "btn btn-primary" }, "Save");
+    const cancel = h("button", { class: "btn" }, "Cancel");
+    cancel.addEventListener("click", () => (replaceCard.hidden = true));
+    save.addEventListener("click", async () => {
+      replaceError.hidden = true;
+      const body = {};
+      if (newName.value.trim() && newName.value.trim() !== row.name) body.name = newName.value.trim();
+      if (newValue.value) body.value = newValue.value;
+      if (!Object.keys(body).length) {
+        replaceError.hidden = false;
+        replaceError.textContent = "Change the name or paste a new value.";
+        return;
+      }
+      save.disabled = true;
+      try {
+        await api("PUT", accountPath(`/secrets/${row.secret_id}`), body);
+        newValue.value = "";
+        toast(body.value ? `${row.name} rotated. Everything using it picks up the new key.` : "Secret renamed.", "ok");
+        route();
+      } catch (err) {
+        save.disabled = false;
+        if (err.status !== 401) { replaceError.hidden = false; replaceError.textContent = err.message; }
+      }
+    });
+    replaceCard.replaceChildren(
+      h("div", { class: "card-head" }, h("h2", {}, `Replace ${row.name}`)),
+      h("div", { class: "card-body" },
+        h("div", { class: "controls" },
+          h("div", {}, h("label", { class: "field-label" }, "Name"), newName),
+          h("div", {}, h("label", { class: "field-label" }, "New value"), newValue)),
+        row.used_by.length ? h("p", { class: "hint" }, `Used by ${row.used_by.join(", ")}. They switch to the new value immediately.`) : null,
+        h("div", { class: "actions", style: "margin-top:12px" }, save, cancel),
+        replaceError));
+    replaceCard.hidden = false;
+    newValue.focus();
+  }
+
   const body = h("tbody");
   const draw = () => body.replaceChildren(...(rows.length ? rows.map(secretRow) : [
     h("tr", {}, h("td", { colspan: "5" }, h("div", { class: "empty" }, "No secrets yet.")))]));
 
   function secretRow(row) {
+    const replace = h("button", { class: "btn btn-sm", onclick: () => openReplace(row) }, "Replace");
     const remove = h("button", { class: "btn btn-sm btn-ghost" }, "Delete");
     remove.addEventListener("click", async () => {
       remove.disabled = true;
@@ -1430,7 +1561,7 @@ async function secretsView() {
         ? row.used_by.map((u) => h("span", { class: "badge ok", style: "margin-right:4px" }, u))
         : h("span", { class: "badge warn" }, "Not used yet")),
       h("td", {}, fmtDate(row.created_at)),
-      h("td", { style: "text-align:right" }, remove));
+      h("td", { style: "text-align:right;white-space:nowrap" }, replace, remove));
   }
   draw();
 
@@ -1440,11 +1571,207 @@ async function secretsView() {
         h("div", { class: "sub" }, "Keys you store once and point providers at.")),
       h("div", { class: "toolbar" }, add)),
     form,
+    replaceCard,
     h("div", { class: "card" },
       h("table", { class: "table" },
         h("thead", {}, h("tr", {}, ["Name", "Value", "Used by", "Added", ""].map((t) => h("th", {}, t)))),
         body)),
     h("p", { class: "hint" }, "A stored value is never shown again — only replaced or deleted."));
+}
+
+// ---------------------------------------------------------------- team
+
+const TENANT_ROLES = ["owner", "admin", "recruiter", "viewer"];
+
+// Tenants of the current account that this user belongs to.
+function accountOrgs() {
+  return state.me.memberships.filter((m) => m.account_id === state.org.account_id);
+}
+
+// Where this user may grant access, and which roles. The server has the final say: only the
+// account owner grants "owner", and an admin acts only on tenants they administer.
+function grantableOrgs() {
+  return accountOrgs()
+    .filter((m) => m.role === "owner" || m.role === "admin")
+    .map((m) => ({ org_id: m.org_id, roles: m.role === "owner" ? TENANT_ROLES : TENANT_ROLES.slice(1) }));
+}
+
+function roleEditor(grantable, current, names) {
+  const held = new Map(current.map((m) => [m.org_id, m.role]));
+  const grants = new Map(grantable.map((g) => [g.org_id, g]));
+  const orgIds = [...new Set([...grantable.map((g) => g.org_id), ...current.map((m) => m.org_id)])];
+
+  const rows = orgIds.map((orgId) => {
+    const grant = grants.get(orgId);
+    const now = held.get(orgId) || "";
+    const sel = h("select", { class: "select", "aria-label": `Role on ${names.get(orgId) || "tenant"}` });
+    sel.append(new Option("No access", ""));
+    for (const role of new Set([...(grant ? grant.roles : []), now].filter(Boolean))) {
+      sel.append(new Option(humanize(role), role));
+    }
+    sel.value = now;
+    sel.disabled = !grant;
+    return {
+      orgId,
+      sel,
+      node: h("div", { class: "role-row" },
+        h("div", {}, h("div", { class: "name" }, names.get(orgId) || "Tenant"),
+          grant ? null : h("div", { class: "hint", style: "margin:2px 0 0" }, "You don't administer this tenant")),
+        sel),
+    };
+  });
+
+  return {
+    node: rows.length
+      ? h("div", { class: "role-grid" }, rows.map((r) => r.node))
+      : h("p", { class: "hint" }, "You don't administer any tenant in this account."),
+    read: () => rows.filter((r) => r.sel.value).map((r) => ({ org_id: r.orgId, role: r.sel.value })),
+  };
+}
+
+function teamError(err) {
+  if (err.status === 403) {
+    return "You can only change people whose access sits entirely within tenants you administer, and only the account owner can grant or change the owner role.";
+  }
+  return err.message;
+}
+
+async function teamView() {
+  loading();
+  let members;
+  try {
+    members = await api("GET", accountPath("/members"));
+  } catch (err) {
+    if (err.status === 401) return;
+    if (err.status === 403 || err.status === 404) {
+      return render(h("div", { class: "card" }, h("div", { class: "empty" },
+        "Only the account owner and tenant admins can manage the team.")));
+    }
+    throw err;
+  }
+
+  const names = new Map(accountOrgs().map((m) => [m.org_id, m.org_name]));
+  for (const member of members) for (const m of member.memberships) names.set(m.org_id, m.org_name);
+  const grantable = grantableOrgs();
+
+  // Invite
+  const inviteCard = h("div", { class: "card" });
+  inviteCard.hidden = true;
+  const inviteBtn = h("button", { class: "btn btn-primary" }, "Invite someone");
+  inviteBtn.addEventListener("click", () => {
+    inviteCard.hidden = !inviteCard.hidden;
+    inviteBtn.textContent = inviteCard.hidden ? "Invite someone" : "Cancel";
+    if (!inviteCard.hidden) email.focus();
+  });
+
+  const email = h("input", { class: "input", type: "email", maxlength: "320", placeholder: "name@company.com" });
+  const inviteRoles = roleEditor(grantable, [], names);
+  const inviteError = h("p", { class: "error" });
+  inviteError.hidden = true;
+  const send = h("button", { class: "btn btn-primary" }, "Send invitation");
+  send.addEventListener("click", async () => {
+    inviteError.hidden = true;
+    const memberships = inviteRoles.read();
+    if (!email.value.trim()) {
+      inviteError.hidden = false;
+      inviteError.textContent = "Enter their email address.";
+      return;
+    }
+    if (!memberships.length) {
+      inviteError.hidden = false;
+      inviteError.textContent = "Give them a role on at least one tenant.";
+      return;
+    }
+    send.disabled = true;
+    try {
+      const invited = await api("POST", accountPath("/invitations"), { email: email.value.trim(), memberships });
+      toast(invited.invitation_email_sent
+        ? `Invitation sent to ${invited.email}.`
+        : `${invited.email} now has access, but the invitation email could not be sent. They can sign in with "Forgot password".`,
+        invited.invitation_email_sent ? "ok" : "bad");
+      route();
+    } catch (err) {
+      send.disabled = false;
+      if (err.status !== 401) { inviteError.hidden = false; inviteError.textContent = teamError(err); }
+    }
+  });
+  inviteCard.replaceChildren(
+    h("div", { class: "card-head" }, h("h2", {}, "Invite someone")),
+    h("div", { class: "card-body" },
+      h("label", { class: "field-label" }, "Email"), email,
+      h("label", { class: "field-label", style: "margin-top:14px" }, "Access"), inviteRoles.node,
+      h("p", { class: "hint" }, "They get an email to set their password, then sign in to the app."),
+      h("div", { class: "actions", style: "margin-top:12px" }, send),
+      inviteError));
+
+  // Edit one member's roles
+  const editCard = h("div", { class: "card" });
+  editCard.hidden = true;
+
+  function openEditor(member) {
+    const roles = roleEditor(grantable, member.memberships, names);
+    const error = h("p", { class: "error" });
+    error.hidden = true;
+    const save = h("button", { class: "btn btn-primary" }, "Save access");
+    const cancel = h("button", { class: "btn" }, "Cancel");
+    cancel.addEventListener("click", () => (editCard.hidden = true));
+    save.addEventListener("click", async () => {
+      error.hidden = true;
+      save.disabled = true;
+      try {
+        await api("PATCH", accountPath(`/members/${member.user_id}`), { memberships: roles.read() });
+        toast(`Access updated for ${member.email}.`, "ok");
+        route();
+      } catch (err) {
+        save.disabled = false;
+        if (err.status !== 401) { error.hidden = false; error.textContent = teamError(err); }
+      }
+    });
+    editCard.replaceChildren(
+      h("div", { class: "card-head" }, h("h2", {}, `Access for ${member.email}`)),
+      h("div", { class: "card-body" }, roles.node,
+        h("div", { class: "actions", style: "margin-top:12px" }, save, cancel), error));
+    editCard.hidden = false;
+    editCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  async function revoke(member, button) {
+    if (!confirm(`Remove ${member.email}'s access to every tenant in this account?`)) return;
+    button.disabled = true;
+    try {
+      await api("DELETE", accountPath(`/members/${member.user_id}`));
+      toast(`${member.email} no longer has access.`, "ok");
+      route();
+    } catch (err) {
+      button.disabled = false;
+      if (err.status !== 401) toast(teamError(err), "bad");
+    }
+  }
+
+  const rows = members.map((member) => {
+    const self = member.user_id === state.me.user_id;
+    const edit = h("button", { class: "btn btn-sm", onclick: () => openEditor(member) }, "Edit access");
+    const remove = h("button", { class: "btn btn-sm btn-ghost" }, "Remove");
+    remove.addEventListener("click", () => revoke(member, remove));
+    return h("tr", {},
+      h("td", {}, h("div", { class: "name" }, member.email), self ? h("span", { class: "badge info" }, "you") : null),
+      h("td", {}, member.memberships.length
+        ? member.memberships.map((m) => h("span", { class: "badge", style: "margin:0 4px 4px 0" }, `${m.org_name}: ${humanize(m.role)}`))
+        : h("span", { class: "muted" }, "No access")),
+      h("td", { style: "text-align:right;white-space:nowrap" }, edit, self ? null : remove));
+  });
+
+  render(
+    h("div", { class: "page-head" },
+      h("div", {}, h("h1", {}, "Team"),
+        h("div", { class: "sub" }, `${members.length} ${members.length === 1 ? "person" : "people"} with access to this account`)),
+      h("div", { class: "toolbar" }, inviteBtn)),
+    inviteCard,
+    editCard,
+    h("div", { class: "card" },
+      h("table", { class: "table" },
+        h("thead", {}, h("tr", {}, ["Person", "Access", ""].map((t) => h("th", {}, t)))),
+        h("tbody", {}, rows))));
 }
 
 function ownerOnly(err) {
@@ -1911,8 +2238,14 @@ function resumeCardFor(app, resume) {
       h("div", { class: "card-body" },
         h("p", { class: "error" }, resume.error_detail || "This resume could not be read."),
         h("p", { class: "hint" },
-          "Scanned or image-only PDFs have no selectable text. Upload a text PDF instead."),
-        h("div", { class: "actions" }, viewPdfButton(app)),
+          "If the AI provider was busy or out of credit, retry. Scanned or image-only PDFs have no " +
+          "selectable text; upload a text PDF instead."),
+        h("div", { class: "actions" },
+          can("candidate:write") ? retryButton(resume.resume_id, async () => {
+            toast("Reading the resume again.", "ok");
+            route();
+          }, "Retry reading it") : null,
+          viewPdfButton(app)),
         attachResumeForm(app, true)));
   }
 
@@ -2053,7 +2386,7 @@ async function applicationView(applicationId) {
                 : "This candidate has no extracted resume yet. Attach one before screening.")
             : active
               ? "A screening is in progress for this candidate. This page refreshes on its own."
-              : `Emails ${app.candidate_email} a personal link to take the AI screening call in their browser. The link works for 72 hours and is re-sent if unused.`)))
+              : `Emails ${app.candidate_email} a personal link to take the AI screening call in their browser. If they don't use it before it expires (72 hours by default), a reminder with a fresh link goes out, and any earlier link still works.`)))
     : null;
 
   const resumeCard = resumeCardFor(app, resume && !resume.missing ? resume : null);
@@ -2087,6 +2420,7 @@ async function applicationView(applicationId) {
             h("dt", {}, "Scores"), h("dd", {}, String(app.scores.length)))))),
     actions,
     resumeCard,
+    addToJobCard(app),
     h("div", { class: "card" },
       h("div", { class: "card-head" }, h("h2", {}, "Calls")),
       app.calls.length
@@ -2108,6 +2442,53 @@ async function applicationView(applicationId) {
   }
 }
 
+// Same candidate, same resume, another role: one application per (candidate, job).
+function addToJobCard(app) {
+  if (!can("candidate:write")) return null;
+
+  const host = h("div", { class: "card-body" });
+  const open = h("button", { class: "btn" }, "Add to another job");
+  host.append(open, h("p", { class: "hint" }, "Creates a new application for this candidate on another job. Their resume is reused and scored for that job."));
+
+  open.addEventListener("click", async () => {
+    open.disabled = true;
+    let jobs;
+    try {
+      jobs = (await api("GET", tenantPath("/jobs?limit=200&offset=0"))).filter((j) => j.job_id !== app.job_id);
+    } catch (err) {
+      open.disabled = false;
+      if (err.status !== 401) toast(err.message, "bad");
+      return;
+    }
+    if (!jobs.length) {
+      host.replaceChildren(h("p", { class: "hint", style: "margin:0" }, "There are no other jobs in this organization yet."));
+      return;
+    }
+    const select = h("select", { class: "select" }, jobs.map((j) => h("option", { value: j.job_id }, j.title)));
+    const add = h("button", { class: "btn btn-primary" }, "Add");
+    const error = h("p", { class: "error" });
+    error.hidden = true;
+    add.addEventListener("click", async () => {
+      error.hidden = true;
+      add.disabled = true;
+      try {
+        const created = await api("POST", tenantPath("/applications"), { candidate_id: app.candidate_id, job_id: select.value });
+        toast(`${app.candidate_name} added to ${select.selectedOptions[0].textContent}.`, "ok");
+        location.hash = `#/applications/${created.application_id}`;
+      } catch (err) {
+        add.disabled = false;
+        if (err.status !== 401) { error.hidden = false; error.textContent = err.message; }
+      }
+    });
+    host.replaceChildren(
+      h("label", { class: "field-label" }, "Job"),
+      h("div", { class: "actions" }, select, add),
+      error);
+  });
+
+  return h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Other jobs")), host);
+}
+
 async function sendInvite(app, button) {
   if (!confirm(`Email a screening invite to ${app.candidate_name} (${app.candidate_email})?`)) return;
   button.disabled = true;
@@ -2118,11 +2499,11 @@ async function sendInvite(app, button) {
   } catch (err) {
     button.disabled = false;
     if (err.status === 401) return;
-    const text = {
-      409: "A screening is already in progress for this candidate.",
-      503: "Email invites aren't configured on the server (SMTP and INVITE_SIGNING_KEY).",
-    }[err.status] || err.message;
+    const text = err.status === 503
+      ? "Email invites aren't configured on the server (SMTP and INVITE_SIGNING_KEY)."
+      : err.message;
     toast(text, "bad");
+    if (err.status === 409) route();
   }
 }
 

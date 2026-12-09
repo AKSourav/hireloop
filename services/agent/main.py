@@ -52,6 +52,7 @@ async def entrypoint(ctx: JobContext) -> None:
                     duration_seconds=0,
                 )
             )
+            ctx.shutdown(reason="no participant joined")
             return
 
     logger.info(
@@ -110,6 +111,10 @@ async def entrypoint(ctx: JobContext) -> None:
             duration_seconds=duration_seconds,
         )
     )
+    # Returning from the entrypoint does not leave the room in livekit-agents 1.x; without this
+    # the agent stays connected after its goodbye and the candidate's page never learns the
+    # call is over.
+    ctx.shutdown(reason=f"call finished: {status.value}")
 
 
 def main() -> None:

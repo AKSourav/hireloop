@@ -77,7 +77,9 @@ check "platform admin may open break-glass" 200 \
      -d "$BG_OPEN" "$BASE/platform/break-glass")"
 check "platform admin reads the tenant after break-glass" 200 \
   "$(status -H "Authorization: Bearer $ROOT_TOKEN" "$BASE/tenants/$ORG/applications")"
-check "recruiter may not open break-glass" 404 \
+# OPA admits only platform admins to platform routes, so the edge answers 403 before the API
+# (which would say 404) is reached; see "two layers answer differently" in the README.
+check "recruiter may not open break-glass" 403 \
   "$(status -H "Authorization: Bearer $RECRUITER" -X POST -H 'Content-Type: application/json' \
      -d "$BG_DENIED" "$BASE/platform/break-glass")"
 

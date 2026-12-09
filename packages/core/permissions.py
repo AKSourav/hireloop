@@ -90,6 +90,7 @@ ROUTES: list[tuple[str, str, Permission]] = [
     ("POST", "/tenants/{org_id}/candidates/import", Permission.CANDIDATE_WRITE),
     ("POST", "/tenants/{org_id}/applications", Permission.CANDIDATE_WRITE),
     ("POST", "/tenants/{org_id}/candidates/resumes", Permission.CANDIDATE_WRITE),
+    ("POST", "/tenants/{org_id}/resumes/{resume_id}/retry", Permission.CANDIDATE_WRITE),
     ("POST", "/tenants/{org_id}/candidates/{candidate_id}/resume", Permission.CANDIDATE_WRITE),
     ("GET", "/tenants/{org_id}/candidates/{candidate_id}/resume", Permission.CANDIDATE_READ),
     ("GET", "/tenants/{org_id}/candidates/{candidate_id}/resume/file", Permission.CANDIDATE_READ),
