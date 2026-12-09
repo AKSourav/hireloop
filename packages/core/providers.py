@@ -44,8 +44,6 @@ CATALOGUE: dict[str, dict[str, dict]] = {
     },
 }
 
-DEFAULT_PROVIDER = {"stt": "deepgram", "tts": "cartesia", "llm_call": "openai", "llm_summary": "openai"}
-
 ENV_KEYS = {"deepgram": "deepgram_api_key", "cartesia": "tts_api_key", "openai": "llm_api_key"}
 
 ENV_MODEL = {"llm_call": "llm_call_model", "llm_summary": "llm_summary_model"}
@@ -92,7 +90,9 @@ async def _secrets(session: AsyncSession, account_id: UUID) -> dict[UUID, Secret
 
 def _resolve_slot(slot: str, config: SlotConfig, secrets: dict[UUID, Secret]) -> ResolvedProvider:
     settings = get_settings()
-    provider = config.provider or DEFAULT_PROVIDER[slot]
+    provider = config.provider
+    if provider is None:
+        raise ProviderNotConfigured(f"no provider selected for {slot}; choose one at the job, organization, or account level")
     if provider not in CATALOGUE[slot]:
         raise ProviderNotConfigured(f"{slot} provider {provider} is not supported")
 

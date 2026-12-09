@@ -1267,13 +1267,6 @@ const SLOTS = [
 const CUSTOM = "__custom__";
 const INHERIT = "";
 
-// Mirrors packages/core/providers.py DEFAULT_PROVIDER — the provider the server actually
-// falls back to per slot when neither the org nor the account overrides it. Catalogue key
-// order is not this: CATALOGUE["tts"]'s first key is "elevenlabs" but the server defaults
-// "tts" to "cartesia", so the platform-default guess must come from this map, not from
-// Object.keys(catalogue[slot])[0].
-const DEFAULT_PROVIDER = { stt: "deepgram", tts: "cartesia", llm_call: "openai", llm_summary: "openai" };
-
 let catalogue = null;
 async function loadCatalogue() {
   if (!catalogue) catalogue = await api("GET", "/provider-catalogue");
@@ -1390,7 +1383,7 @@ function slotEditor(slot, label, why, stored, secrets, inherited, blank, onMark)
 function inheritedLabel(slot, inherited) {
   const from = inherited[slot] || {};
   const parts = [from.provider, from.model || from.voice_id].filter(Boolean);
-  return parts.length ? `Inherited: ${parts.join(" · ")}` : "Inherited: platform default";
+  return parts.length ? `Inherited: ${parts.join(" · ")}` : "Inherited: nothing set — this slot has no platform default and must be configured somewhere before it can be used";
 }
 
 function selectionFrom(list) {
@@ -1782,14 +1775,15 @@ function ownerOnly(err) {
   render(h("div", { class: "card" }, h("div", { class: "empty" }, text)));
 }
 
-// Per slot, per field: the org value wins if set, else the account value, else the
-// platform default baked into the server (packages/core/providers.py DEFAULT_PROVIDER).
-// Mirrors merge_slot()'s job-over-org precedence one tier up (org-over-account), so the
-// "Source" column here reports the same precedence the server actually resolves with.
+// Per slot, per field: the org value wins if set, else the account value, else nothing —
+// there is no platform default (packages/core/providers.py raises ProviderNotConfigured
+// when neither tier picks a provider). Mirrors merge_slot()'s job-over-org precedence one
+// tier up (org-over-account), so the "Source" column here reports the same precedence the
+// server actually resolves with.
 function effectiveField(org, account, field) {
   if (org && org[field] != null && org[field] !== "") return [org[field], "Organization"];
   if (account && account[field] != null && account[field] !== "") return [account[field], "Account"];
-  return [null, "Platform default"];
+  return [null, "Not set"];
 }
 
 function effectiveOverviewCard(accountSelection, orgSelection, secrets) {
@@ -1799,26 +1793,27 @@ function effectiveOverviewCard(accountSelection, orgSelection, secrets) {
     return found ? `${found.name} · ••••${found.last4}` : h("span", { class: "muted" }, "a deleted secret");
   };
   const tierBadge = (tier) =>
-    h("span", { class: `badge ${tier === "Organization" ? "info" : tier === "Account" ? "ok" : "warn"}` }, tier);
+    h("span", { class: `badge ${tier === "Organization" ? "info" : tier === "Account" ? "ok" : "bad"}` }, tier);
 
   const rows = SLOTS.map(([slot, label]) => {
     const org = orgSelection[slot] || {};
     const account = accountSelection[slot] || {};
     const [provider, providerTier] = effectiveField(org, account, "provider");
-    const chosenProvider = provider || DEFAULT_PROVIDER[slot];
-    const valueField = (catalogue[slot] && catalogue[slot][chosenProvider] && catalogue[slot][chosenProvider].field) || "model";
+    const valueField = (provider && catalogue[slot] && catalogue[slot][provider] && catalogue[slot][provider].field) || "model";
     const [value, valueTier] = effectiveField(org, account, valueField);
     const [secretId, secretTier] = effectiveField(org, account, "secret_id");
 
     // Report whichever field is the most specific (closest-to-the-job) tier, since a slot's
     // provider/model/secret can each be overridden independently.
-    const order = { Organization: 2, Account: 1, "Platform default": 0 };
+    const order = { Organization: 2, Account: 1, "Not set": 0 };
     const tier = [providerTier, valueTier, secretTier]
-      .reduce((best, t) => (order[t] > order[best] ? t : best), "Platform default");
+      .reduce((best, t) => (order[t] > order[best] ? t : best), "Not set");
 
     return h("tr", {},
       h("td", {}, label),
-      h("td", {}, provider ? `${provider}${value ? ` · ${value}` : ""}` : h("span", { class: "muted" }, "platform default")),
+      h("td", {}, provider
+        ? `${provider}${value ? ` · ${value}` : ""}`
+        : h("span", { class: "error" }, "Not configured — required before this slot can be used")),
       h("td", {}, secretLabel(secretId)),
       h("td", {}, tierBadge(tier)));
   });

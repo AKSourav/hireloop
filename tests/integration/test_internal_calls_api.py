@@ -8,7 +8,7 @@ from cryptography.fernet import Fernet
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.db import get_session
-from core.models import Application, Call, Job
+from core.models import Account, Application, Call, Job, Organization
 from core.settings import get_settings
 from services.api.routes import internal_calls
 
@@ -66,6 +66,19 @@ async def call(session: AsyncSession, two_tenants) -> Call:
     job = await session.get(Job, two_tenants["job_a"])
     assert job is not None
     job.question_plan = QUESTION_PLAN
+
+    organization = await session.get(Organization, two_tenants["org_a"])
+    assert organization is not None
+    account = await session.get(Account, organization.account_id)
+    assert account is not None
+    # There is no platform default provider anymore — a provider must be chosen somewhere
+    # before resolve_providers will resolve a slot at all.
+    account.provider_config = {
+        "stt": {"provider": "deepgram"},
+        "tts": {"provider": "cartesia"},
+        "llm_call": {"provider": "openai"},
+        "llm_summary": {"provider": "openai"},
+    }
 
     application = Application(
         id=uuid.uuid4(),
