@@ -8,7 +8,6 @@ from openai.types.chat import ChatCompletionMessageParam
 
 from core.llm import client as llm_client
 from core.schemas import EMAIL_RE, ResolvedProvider, ResumeExtract, ResumeLinks, TokenUsage
-from core.settings import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -133,16 +132,13 @@ def render_extract_prompt(
     )
 
 
-def _client(llm: ResolvedProvider | None = None) -> AsyncOpenAI:
+def _client(llm: ResolvedProvider) -> AsyncOpenAI:
     return llm_client(llm, timeout=EXTRACT_TIMEOUT_S)
 
 
-async def extract_resume(
-    text: str, llm: ResolvedProvider | None = None
-) -> tuple[ResumeExtract, TokenUsage]:
-    settings = get_settings()
+async def extract_resume(text: str, llm: ResolvedProvider) -> tuple[ResumeExtract, TokenUsage]:
     client = _client(llm)
-    model = (llm.model if llm else "") or settings.llm_summary_model
+    model = llm.model
 
     det_email = extract_email(text)
     det_phone = extract_phone(text)

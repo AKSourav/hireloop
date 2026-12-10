@@ -32,7 +32,7 @@ from core.models import (
     Organization,
 )
 from core.permissions import Permission, ROLE_PERMISSIONS
-from core.providers import ProviderNotConfigured, resolve_org_llm
+from core.providers import ProviderNotConfigured, resolve_default_llm
 from core.settings import get_settings
 from services.api.authz import TenantContext, ensure, require
 from services.api.routes.screenings import start_screening_for
@@ -254,19 +254,14 @@ async def send_message(
     if organization is None:
         raise HTTPException(status_code=404, detail="not found")
 
-    llm = None
     try:
-        llm = await resolve_org_llm(session, organization)
+        llm = await resolve_default_llm(session, organization.account_id)
     except ProviderNotConfigured:
-        llm = None
-
-    settings = get_settings()
-    api_key = llm.api_key if llm else settings.llm_api_key
-    model = (llm.model if llm else "") or settings.llm_summary_model
-    if not api_key or not model:
         raise HTTPException(
-            status_code=503, detail="the assistant is not configured on this server"
+            status_code=503,
+            detail="the assistant is not configured — set a default provider profile for this account",
         )
+    model = llm.model
 
     conversation = await _conversation(session, context, body.conversation_id, body.message)
     rows = await _history(session, conversation)

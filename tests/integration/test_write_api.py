@@ -10,9 +10,8 @@ from test_read_api import (  # noqa: F401
     resume_file,
 )
 
-from core.models import Application, Candidate, Job
+from core.models import Application, Candidate, Job, ProviderProfile
 from core.permissions import Permission, grants
-from core.settings import get_settings
 
 
 def job_payload(title: str) -> dict:
@@ -150,12 +149,114 @@ async def test_creating_a_job_in_another_org_is_404(client, session, two_tenants
     assert await count_jobs(session, two_tenants["org_b"], title) == 0
 
 
-async def test_drafting_without_an_llm_configured_is_503(
-    monkeypatch, client, session, two_tenants
+async def test_owner_updates_a_jobs_rubric_and_question_plan(client, session, two_tenants):
+    sub = await make_member(session, two_tenants["org_a"], "owner")
+    title = f"Editable {uuid.uuid4()}"
+
+    created = await client.post(
+        f"/tenants/{two_tenants['org_a']}/jobs",
+        json=job_payload(title),
+        headers=auth_header(sub),
+    )
+    job_id = created.json()["job_id"]
+
+    new_title = f"Edited {uuid.uuid4()}"
+    body = job_payload(new_title)
+    body["rubric"].append(
+        {"dimension": "ownership", "weight": 0.3, "description": "Owns outcomes end to end"}
+    )
+
+    response = await client.put(
+        f"/tenants/{two_tenants['org_a']}/jobs/{job_id}",
+        json=body,
+        headers=auth_header(sub),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["job_id"] == job_id
+    assert response.json()["title"] == new_title
+    assert len(response.json()["rubric"]) == 3
+
+    detail = await client.get(
+        f"/tenants/{two_tenants['org_a']}/jobs/{job_id}", headers=auth_header(sub)
+    )
+    assert detail.json()["title"] == new_title
+    assert len(detail.json()["rubric"]) == 3
+
+
+async def test_updating_a_job_with_a_malformed_rubric_is_rejected_and_writes_nothing(
+    client, session, two_tenants
 ):
-    monkeypatch.setenv("LLM_API_KEY", "")
-    monkeypatch.setenv("LLM_SUMMARY_MODEL", "")
-    get_settings.cache_clear()
+    sub = await make_member(session, two_tenants["org_a"], "owner")
+    title = f"Keep me {uuid.uuid4()}"
+    created = await client.post(
+        f"/tenants/{two_tenants['org_a']}/jobs",
+        json=job_payload(title),
+        headers=auth_header(sub),
+    )
+    job_id = created.json()["job_id"]
+
+    body = job_payload(f"Should not stick {uuid.uuid4()}")
+    body["rubric"] = [
+        {"dimension": "depth", "weight": 0.5, "description": "a"},
+        {"dimension": "depth", "weight": 0.5, "description": "b"},
+    ]
+
+    response = await client.put(
+        f"/tenants/{two_tenants['org_a']}/jobs/{job_id}",
+        json=body,
+        headers=auth_header(sub),
+    )
+
+    assert response.status_code == 422
+    detail = await client.get(
+        f"/tenants/{two_tenants['org_a']}/jobs/{job_id}", headers=auth_header(sub)
+    )
+    assert detail.json()["title"] == title
+
+
+async def test_a_viewer_may_not_update_a_job(client, session, two_tenants):
+    sub = await make_member(session, two_tenants["org_a"], "owner")
+    title = f"Protected {uuid.uuid4()}"
+    created = await client.post(
+        f"/tenants/{two_tenants['org_a']}/jobs",
+        json=job_payload(title),
+        headers=auth_header(sub),
+    )
+    job_id = created.json()["job_id"]
+
+    viewer = await make_member(session, two_tenants["org_a"], "viewer")
+    response = await client.put(
+        f"/tenants/{two_tenants['org_a']}/jobs/{job_id}",
+        json=job_payload(f"Nope {uuid.uuid4()}"),
+        headers=auth_header(viewer),
+    )
+
+    assert response.status_code == 403
+
+
+async def test_updating_a_job_from_another_org_is_404(client, session, two_tenants):
+    sub = await make_member(session, two_tenants["org_a"], "owner")
+    title = f"Isolated {uuid.uuid4()}"
+    created = await client.post(
+        f"/tenants/{two_tenants['org_a']}/jobs",
+        json=job_payload(title),
+        headers=auth_header(sub),
+    )
+    job_id = created.json()["job_id"]
+
+    response = await client.put(
+        f"/tenants/{two_tenants['org_b']}/jobs/{job_id}",
+        json=job_payload(f"Trespass {uuid.uuid4()}"),
+        headers=auth_header(sub),
+    )
+
+    assert response.status_code == 404
+
+
+async def test_drafting_without_a_default_provider_profile_is_503(client, session, two_tenants):
+    # The account has no provider profile at all in this fixture, and there is no platform
+    # default to fall back to.
     sub = await make_member(session, two_tenants["org_a"], "owner")
 
     response = await client.post(
@@ -165,7 +266,7 @@ async def test_drafting_without_an_llm_configured_is_503(
     )
 
     assert response.status_code == 503
-    assert response.json()["detail"] == "AI drafting is not configured on this server"
+    assert "provider profile" in response.json()["detail"]
 
 
 async def test_a_viewer_may_not_draft_a_job(client, session, two_tenants):
@@ -453,3 +554,119 @@ async def test_structural_garbage_is_a_422(client, session, two_tenants):
     assert not_a_list.status_code == 422
     assert bad_job_id.status_code == 422
     assert too_many.status_code == 422
+
+
+def minimal_profile(account_id, name: str = "Primary") -> ProviderProfile:
+    return ProviderProfile(id=uuid.uuid4(), account_id=account_id, name=name)
+
+
+async def test_a_job_may_be_created_with_a_provider_profile(client, session, two_tenants):
+    sub = await make_member(session, two_tenants["org_a"], "owner")
+    profile = minimal_profile(two_tenants["account"])
+    session.add(profile)
+    await session.flush()
+
+    created = await client.post(
+        f"/tenants/{two_tenants['org_a']}/jobs",
+        json={**job_payload(f"Role {uuid.uuid4()}"), "provider_profile_id": str(profile.id)},
+        headers=auth_header(sub),
+    )
+
+    assert created.status_code == 201
+    assert created.json()["provider_profile_id"] == str(profile.id)
+
+
+async def test_creating_a_job_with_another_accounts_profile_is_404(client, session, two_tenants):
+    sub = await make_member(session, two_tenants["org_a"], "owner")
+    profile = minimal_profile(two_tenants["other_account"])
+    session.add(profile)
+    await session.flush()
+
+    response = await client.post(
+        f"/tenants/{two_tenants['org_a']}/jobs",
+        json={**job_payload(f"Role {uuid.uuid4()}"), "provider_profile_id": str(profile.id)},
+        headers=auth_header(sub),
+    )
+
+    assert response.status_code == 404
+
+
+async def test_an_owner_can_set_a_jobs_provider_profile(client, session, two_tenants):
+    sub = await make_member(session, two_tenants["org_a"], "owner")
+    profile = minimal_profile(two_tenants["account"])
+    session.add(profile)
+    await session.flush()
+
+    written = await client.put(
+        f"/tenants/{two_tenants['org_a']}/jobs/{two_tenants['job_a']}/provider-profile",
+        json={"provider_profile_id": str(profile.id)},
+        headers=auth_header(sub),
+    )
+    read = await client.get(
+        f"/tenants/{two_tenants['org_a']}/jobs/{two_tenants['job_a']}/provider-profile",
+        headers=auth_header(sub),
+    )
+    detail = await client.get(
+        f"/tenants/{two_tenants['org_a']}/jobs/{two_tenants['job_a']}", headers=auth_header(sub)
+    )
+
+    assert written.status_code == 200
+    assert written.json()["provider_profile_id"] == str(profile.id)
+    assert read.json()["provider_profile_id"] == str(profile.id)
+    assert detail.json()["provider_profile_id"] == str(profile.id)
+
+
+async def test_a_jobs_provider_profile_can_be_cleared(client, session, two_tenants):
+    sub = await make_member(session, two_tenants["org_a"], "owner")
+    profile = minimal_profile(two_tenants["account"])
+    session.add(profile)
+    await session.flush()
+    await client.put(
+        f"/tenants/{two_tenants['org_a']}/jobs/{two_tenants['job_a']}/provider-profile",
+        json={"provider_profile_id": str(profile.id)},
+        headers=auth_header(sub),
+    )
+
+    cleared = await client.put(
+        f"/tenants/{two_tenants['org_a']}/jobs/{two_tenants['job_a']}/provider-profile",
+        json={"provider_profile_id": None},
+        headers=auth_header(sub),
+    )
+
+    assert cleared.status_code == 200
+    assert cleared.json()["provider_profile_id"] is None
+
+
+async def test_setting_another_accounts_profile_on_a_job_is_404(client, session, two_tenants):
+    sub = await make_member(session, two_tenants["org_a"], "owner")
+    profile = minimal_profile(two_tenants["other_account"])
+    session.add(profile)
+    await session.flush()
+
+    response = await client.put(
+        f"/tenants/{two_tenants['org_a']}/jobs/{two_tenants['job_a']}/provider-profile",
+        json={"provider_profile_id": str(profile.id)},
+        headers=auth_header(sub),
+    )
+
+    assert response.status_code == 404
+
+
+async def test_a_viewer_may_read_but_not_set_a_jobs_provider_profile(client, session, two_tenants):
+    sub = await make_member(session, two_tenants["org_a"], "viewer")
+    profile = minimal_profile(two_tenants["account"])
+    session.add(profile)
+    await session.flush()
+
+    read = await client.get(
+        f"/tenants/{two_tenants['org_a']}/jobs/{two_tenants['job_a']}/provider-profile",
+        headers=auth_header(sub),
+    )
+    written = await client.put(
+        f"/tenants/{two_tenants['org_a']}/jobs/{two_tenants['job_a']}/provider-profile",
+        json={"provider_profile_id": str(profile.id)},
+        headers=auth_header(sub),
+    )
+
+    assert read.status_code == 200
+    assert written.status_code == 403

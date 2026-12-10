@@ -1,20 +1,33 @@
 import uuid
 
 import pytest
+from cryptography.fernet import Fernet
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from test_read_api import auth_header, client, make_member  # noqa: F401
 
-from core.models import Application, AuditEvent, Candidate, Resume
+from core.models import Application, AuditEvent, Candidate, ProviderProfile, Resume
 from core.schemas import CohortNote, CohortSummary, TokenUsage
+from core.secrets import encrypt_secret
 from core.settings import get_settings
 
 
 @pytest.fixture(autouse=True)
-def llm_configured(monkeypatch):
-    monkeypatch.setenv("LLM_API_KEY", "test-key")
-    monkeypatch.setenv("LLM_SUMMARY_MODEL", "test-model")
+async def llm_configured(monkeypatch, session: AsyncSession, two_tenants):
+    monkeypatch.setenv("PROVIDER_ENCRYPTION_KEY", Fernet.generate_key().decode())
     get_settings.cache_clear()
+    session.add(
+        ProviderProfile(
+            id=uuid.uuid4(),
+            account_id=two_tenants["account"],
+            name="Default",
+            is_default=True,
+            llm_summary_provider="openai",
+            llm_summary_model="test-model",
+            llm_summary_api_key_ciphertext=encrypt_secret("test-key"),
+        )
+    )
+    await session.flush()
     yield
     get_settings.cache_clear()
 

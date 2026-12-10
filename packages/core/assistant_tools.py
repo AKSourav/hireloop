@@ -299,15 +299,16 @@ async def draft_interview_questions(
 ) -> dict:
     from core.job_drafter import draft_job
     from core.models import Organization
-    from core.providers import ProviderNotConfigured, resolve_org_llm
+    from core.providers import ProviderNotConfigured, resolve_default_llm
 
     organization = await session.get(Organization, org_id)
-    llm = None
-    if organization is not None:
-        try:
-            llm = await resolve_org_llm(session, organization)
-        except ProviderNotConfigured:
-            llm = None
+    if organization is None:
+        return {"error": "draft_failed", "detail": "organization not found"}
+
+    try:
+        llm = await resolve_default_llm(session, organization.account_id)
+    except ProviderNotConfigured as exc:
+        return {"error": "draft_failed", "detail": str(exc)[:200]}
 
     try:
         draft = await draft_job(args.title, args.description, llm)

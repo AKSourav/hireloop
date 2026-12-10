@@ -28,7 +28,3 @@ def decrypt_secret(ciphertext: str) -> str:
         return _fernet().decrypt(ciphertext.encode()).decode()
     except InvalidToken as exc:
         raise SecretDecryptionError("stored credential could not be decrypted") from exc
-
-
-def last4(plaintext: str) -> str:
-    return plaintext[-4:]

@@ -24,7 +24,7 @@ from services.api.authz import TenantContext, ensure
 
 logger = logging.getLogger(__name__)
 
-SERVER_NAME = "aihr"
+SERVER_NAME = "hireloop"
 
 
 @dataclass

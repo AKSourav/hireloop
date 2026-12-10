@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, RootModel, model_validator
 
+from core.outbound_url import validate_base_url
+
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -65,19 +67,48 @@ class Rubric(RootModel[list[RubricDimension]]):
         return self
 
 
-class SlotConfig(BaseModel):
+class ProviderSlot(BaseModel):
     provider: str | None = None
-    secret_id: UUID | None = None
     model: str | None = None
     voice_id: str | None = None
+    api_key: str | None = Field(default=None, repr=False)
     base_url: str | None = None
 
 
-class ProviderSelection(BaseModel):
-    stt: SlotConfig = SlotConfig()
-    tts: SlotConfig = SlotConfig()
-    llm_call: SlotConfig = SlotConfig()
-    llm_summary: SlotConfig = SlotConfig()
+class ProviderSlotOut(BaseModel):
+    provider: str | None = None
+    model: str | None = None
+    voice_id: str | None = None
+    has_api_key: bool = False
+    base_url: str | None = None
+
+
+class ProviderProfileRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    is_default: bool = False
+    stt: ProviderSlot = ProviderSlot()
+    tts: ProviderSlot = ProviderSlot()
+    llm_call: ProviderSlot = ProviderSlot()
+    llm_summary: ProviderSlot = ProviderSlot()
+
+    @model_validator(mode="after")
+    def _check_base_urls(self) -> "ProviderProfileRequest":
+        for slot in ("stt", "tts", "llm_call", "llm_summary"):
+            validate_base_url(getattr(self, slot).base_url)
+        return self
+
+
+class ProviderProfileOut(BaseModel):
+    profile_id: UUID
+    name: str
+    is_default: bool
+    stt: ProviderSlotOut
+    tts: ProviderSlotOut
+    llm_call: ProviderSlotOut
+    llm_summary: ProviderSlotOut
+    used_by_jobs: list[str] = []
+    created_at: datetime
+    updated_at: datetime
 
 
 class ResolvedProvider(BaseModel):

@@ -1,7 +1,6 @@
 from openai import AsyncOpenAI
 
 from core.schemas import ResolvedProvider
-from core.settings import get_settings
 
 DEFAULT_TIMEOUT_S = 45.0
 
@@ -28,11 +27,8 @@ def provider_detail(exc: BaseException, prefix: str) -> str:
     return f"{prefix}: {detail}"[:400]
 
 
-def client(llm: ResolvedProvider | None = None, timeout: float = DEFAULT_TIMEOUT_S) -> AsyncOpenAI:
-    settings = get_settings()
-    api_key = llm.api_key if llm else settings.llm_api_key
-    base_url = (llm.base_url if llm else None) or settings.llm_base_url
-    kwargs = {"api_key": api_key, "timeout": timeout}
-    if base_url:
-        kwargs["base_url"] = base_url
+def client(llm: ResolvedProvider, timeout: float = DEFAULT_TIMEOUT_S) -> AsyncOpenAI:
+    kwargs = {"api_key": llm.api_key, "timeout": timeout}
+    if llm.base_url:
+        kwargs["base_url"] = llm.base_url
     return AsyncOpenAI(**kwargs)

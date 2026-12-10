@@ -8,7 +8,6 @@ from openai.types.chat import ChatCompletionMessageParam
 
 from core.llm import client as llm_client
 from core.schemas import CallSummary, ResolvedProvider, TokenUsage, Turn
-from core.settings import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -92,15 +91,13 @@ def render_summary_prompt(job_title: str, rubric: list[dict], question_plan: dic
     )
 
 
-def _client(llm: ResolvedProvider | None = None) -> AsyncOpenAI:
+def _client(llm: ResolvedProvider) -> AsyncOpenAI:
     return llm_client(llm, timeout=SUMMARY_TIMEOUT_S)
 
 
-async def moderate(text: str) -> list[str]:
-    if not get_settings().llm_api_key:
-        return []
+async def moderate(text: str, llm: ResolvedProvider) -> list[str]:
     try:
-        response = await _client().moderations.create(model=MODERATION_MODEL, input=text)
+        response = await _client(llm).moderations.create(model=MODERATION_MODEL, input=text)
     except Exception as exc:
         logger.warning("moderation unavailable, skipping", extra={"error": str(exc)})
         return []
@@ -115,11 +112,10 @@ async def summarize_transcript(
     rubric: list[dict],
     question_plan: dict,
     transcript: list[Turn],
-    llm: ResolvedProvider | None = None,
+    llm: ResolvedProvider,
 ) -> tuple[CallSummary, TokenUsage]:
-    settings = get_settings()
     client = _client(llm)
-    model = (llm.model if llm else "") or settings.llm_summary_model
+    model = llm.model
 
     messages: list[ChatCompletionMessageParam] = [
         {"role": "system", "content": render_summary_prompt(job_title, rubric, question_plan)},

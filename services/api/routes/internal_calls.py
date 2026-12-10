@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.db import get_session
 from core.models import AuditEvent, Call, Organization
 from core.redaction import redact
-from core.providers import resolve_providers
+from core.providers import resolve_providers_for_job
 from core.schemas import (
     CallContext,
     CallMode,
@@ -89,12 +89,9 @@ async def get_call_providers(
         raise HTTPException(status_code=409, detail="call is not live")
 
     job = call.application.job
-    organization = await session.get(Organization, job.org_id)
-    if organization is None:
-        raise HTTPException(status_code=404, detail="organization not found")
 
     try:
-        resolved = await resolve_providers(session, organization, job)
+        resolved = await resolve_providers_for_job(session, job)
     except Exception as exc:
         logger.warning(
             "providers unresolved", extra={"call_id": str(call_id), "error": str(exc)}

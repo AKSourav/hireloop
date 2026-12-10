@@ -1,16 +1,39 @@
 import uuid
 
 import pytest
+from cryptography.fernet import Fernet
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core import resumes as resumes_module
-from core.models import Application, AuditEvent, Candidate, Resume
+from core.models import Application, AuditEvent, Candidate, ProviderProfile, Resume
 from core.resume_parser import ResumeParseError
 from core.schemas import ResumeExtract, TokenUsage
+from core.secrets import encrypt_secret
+from core.settings import get_settings
 
 PDF = b"%PDF-1.4 fake body"
+
+
+@pytest.fixture(autouse=True)
+async def default_provider_profile(monkeypatch, session: AsyncSession, two_tenants):
+    monkeypatch.setenv("PROVIDER_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    get_settings.cache_clear()
+    session.add(
+        ProviderProfile(
+            id=uuid.uuid4(),
+            account_id=two_tenants["account"],
+            name="Default",
+            is_default=True,
+            llm_summary_provider="openai",
+            llm_summary_model="test-model",
+            llm_summary_api_key_ciphertext=encrypt_secret("test-key"),
+        )
+    )
+    await session.flush()
+    yield
+    get_settings.cache_clear()
 
 
 class FakeStorage:

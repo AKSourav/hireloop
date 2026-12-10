@@ -46,16 +46,14 @@ def render_draft_prompt(title: str, max_minutes: int) -> str:
     )
 
 
-def _client(llm: ResolvedProvider | None = None) -> AsyncOpenAI:
+def _client(llm: ResolvedProvider) -> AsyncOpenAI:
     return llm_client(llm, timeout=DRAFT_TIMEOUT_S)
 
 
-async def draft_job(
-    title: str, description: str, llm: ResolvedProvider | None = None
-) -> JobDraft:
+async def draft_job(title: str, description: str, llm: ResolvedProvider) -> JobDraft:
     settings = get_settings()
     client = _client(llm)
-    model = (llm.model if llm else "") or settings.llm_summary_model
+    model = llm.model
 
     messages: list[ChatCompletionMessageParam] = [
         {"role": "system", "content": render_draft_prompt(title, settings.max_call_duration_min)},

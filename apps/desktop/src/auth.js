@@ -7,7 +7,7 @@
 const crypto = require("node:crypto");
 const { BrowserWindow, session } = require("electron");
 
-const AUTH_PARTITION = "aihr-auth";
+const AUTH_PARTITION = "hireloop-auth";
 const REFRESH_SKEW_MS = 30_000;
 
 function base64url(buffer) {

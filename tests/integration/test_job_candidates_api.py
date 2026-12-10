@@ -301,3 +301,84 @@ async def test_a_viewer_can_read_shortlist_rules(client, session, two_tenants, r
 
     assert response.status_code == 200
     assert response.json()["rules"]["combine"] == "all"
+
+
+async def test_q_filters_candidates_by_name_substring(client, session, two_tenants, ranked):
+    sub = await make_member(session, two_tenants["org_a"], "recruiter")
+
+    response = await client.get(
+        f"/tenants/{two_tenants['org_a']}/jobs/{two_tenants['job_a']}/candidates?q=stro",
+        headers=auth_header(sub),
+    )
+
+    assert response.status_code == 200
+    rows = response.json()
+    assert [r["application_id"] for r in rows] == [str(ranked["strong"].id)]
+
+
+async def test_q_filters_candidates_by_email_substring(client, session, two_tenants, ranked):
+    sub = await make_member(session, two_tenants["org_a"], "recruiter")
+
+    full = await client.get(
+        f"/tenants/{two_tenants['org_a']}/jobs/{two_tenants['job_a']}/candidates",
+        headers=auth_header(sub),
+    )
+    target = next(r for r in full.json() if r["application_id"] == str(ranked["middle"].id))
+    fragment = target["candidate_email"][:6]
+
+    response = await client.get(
+        f"/tenants/{two_tenants['org_a']}/jobs/{two_tenants['job_a']}/candidates?q={fragment}",
+        headers=auth_header(sub),
+    )
+
+    assert response.status_code == 200
+    rows = response.json()
+    assert str(ranked["middle"].id) in [r["application_id"] for r in rows]
+
+
+async def test_stage_filters_candidates_exactly(client, session, two_tenants, ranked):
+    sub = await make_member(session, two_tenants["org_a"], "recruiter")
+    ranked["middle"].stage = "qualified"
+    await session.flush()
+
+    response = await client.get(
+        f"/tenants/{two_tenants['org_a']}/jobs/{two_tenants['job_a']}/candidates?stage=qualified",
+        headers=auth_header(sub),
+    )
+
+    assert response.status_code == 200
+    rows = response.json()
+    assert [r["application_id"] for r in rows] == [str(ranked["middle"].id)]
+
+
+async def test_qualifies_filter_matches_the_qualifies_field_and_respects_pagination(
+    client, session, two_tenants, ranked
+):
+    sub = await make_member(session, two_tenants["org_a"], "owner")
+    await client.put(
+        f"/tenants/{two_tenants['org_a']}/jobs/{two_tenants['job_a']}/shortlist-rules",
+        json={"rules": {"top_k": 1, "auto_advance": False}},
+        headers=auth_header(sub),
+    )
+
+    qualified = await client.get(
+        f"/tenants/{two_tenants['org_a']}/jobs/{two_tenants['job_a']}/candidates?qualifies=true",
+        headers=auth_header(sub),
+    )
+    not_qualified = await client.get(
+        f"/tenants/{two_tenants['org_a']}/jobs/{two_tenants['job_a']}/candidates?qualifies=false",
+        headers=auth_header(sub),
+    )
+
+    assert [r["application_id"] for r in qualified.json()] == [str(ranked["strong"].id)]
+    assert {r["application_id"] for r in not_qualified.json()} == {
+        str(ranked["middle"].id),
+        str(ranked["unscored"].id),
+    }
+
+    paged = await client.get(
+        f"/tenants/{two_tenants['org_a']}/jobs/{two_tenants['job_a']}/candidates"
+        "?qualifies=false&limit=1&offset=0",
+        headers=auth_header(sub),
+    )
+    assert len(paged.json()) == 1

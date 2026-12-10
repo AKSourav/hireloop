@@ -4,10 +4,10 @@ const { app, BrowserWindow, ipcMain, shell } = require("electron");
 const { KeycloakAuth } = require("./auth");
 
 const config = {
-  apiUrl: (process.env.AIHR_API_URL || "http://localhost:8000").replace(/\/$/, ""),
-  keycloakUrl: process.env.AIHR_KEYCLOAK_URL || "http://localhost:8080",
-  realm: process.env.AIHR_KEYCLOAK_REALM || "aihr",
-  clientId: process.env.AIHR_KEYCLOAK_CLIENT_ID || "aihr-desktop",
+  apiUrl: (process.env.HIRELOOP_API_URL || "http://localhost:8000").replace(/\/$/, ""),
+  keycloakUrl: process.env.HIRELOOP_KEYCLOAK_URL || "http://localhost:8080",
+  realm: process.env.HIRELOOP_KEYCLOAK_REALM || "aihr",
+  clientId: process.env.HIRELOOP_KEYCLOAK_CLIENT_ID || "aihr-desktop",
   redirectUri: "http://127.0.0.1:47823/callback",
 };
 
@@ -39,7 +39,7 @@ async function send(method, apiPath, body, token) {
   }
 }
 
-// The renderer can only call the aihr API, by path, through here. It never sees a token.
+// The renderer can only call the hireloop API, by path, through here. It never sees a token.
 async function apiRequest(_event, { method = "GET", path: apiPath, body } = {}) {
   if (!ALLOWED_METHODS.has(method) || typeof apiPath !== "string" || !apiPath.startsWith("/") || apiPath.startsWith("//")) {
     return { ok: false, status: 400, data: { detail: "invalid request" } };
@@ -119,7 +119,7 @@ async function apiOpenFile(_event, { path: apiPath, name = "resume.pdf" } = {}) 
 
     const bytes = Buffer.from(await response.arrayBuffer());
     const safe = String(name).replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100) || "resume.pdf";
-    const file = path.join(app.getPath("temp"), `aihr-${Date.now()}-${safe}`);
+    const file = path.join(app.getPath("temp"), `hireloop-${Date.now()}-${safe}`);
     await fs.writeFile(file, bytes, { mode: 0o600 });
     tempFiles.add(file);
 

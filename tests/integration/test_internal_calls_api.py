@@ -8,7 +8,8 @@ from cryptography.fernet import Fernet
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.db import get_session
-from core.models import Account, Application, Call, Job, Organization
+from core.models import Application, Call, Job, Organization, ProviderProfile
+from core.secrets import encrypt_secret
 from core.settings import get_settings
 from services.api.routes import internal_calls
 
@@ -36,9 +37,6 @@ async def client(monkeypatch, session: AsyncSession, request):
     monkeypatch.setenv("INTERNAL_API_TOKEN", INTERNAL_TOKEN)
     monkeypatch.setenv("AGENT_API_TOKEN", getattr(request, "param", AGENT_TOKEN))
     monkeypatch.setenv("PROVIDER_ENCRYPTION_KEY", Fernet.generate_key().decode())
-    monkeypatch.setenv("DEEPGRAM_API_KEY", "env-stt-key")
-    monkeypatch.setenv("TTS_API_KEY", "env-tts-key")
-    monkeypatch.setenv("LLM_API_KEY", "env-llm-key")
     get_settings.cache_clear()
 
     monkeypatch.setattr(internal_calls, "Storage", FakeStorage)
@@ -62,23 +60,33 @@ async def client(monkeypatch, session: AsyncSession, request):
 
 
 @pytest.fixture
-async def call(session: AsyncSession, two_tenants) -> Call:
+async def call(client, session: AsyncSession, two_tenants) -> Call:
+    # `client` is depended on (not just requested by the test) so its fixture runs first and
+    # PROVIDER_ENCRYPTION_KEY is set before encrypt_secret() below needs it.
     job = await session.get(Job, two_tenants["job_a"])
     assert job is not None
     job.question_plan = QUESTION_PLAN
 
     organization = await session.get(Organization, two_tenants["org_a"])
     assert organization is not None
-    account = await session.get(Account, organization.account_id)
-    assert account is not None
-    # There is no platform default provider anymore — a provider must be chosen somewhere
-    # before resolve_providers will resolve a slot at all.
-    account.provider_config = {
-        "stt": {"provider": "deepgram"},
-        "tts": {"provider": "cartesia"},
-        "llm_call": {"provider": "openai"},
-        "llm_summary": {"provider": "openai"},
-    }
+    # There is no platform default provider anymore — a profile must be selected and fully
+    # configured before resolve_providers_for_job will resolve a slot at all.
+    profile = ProviderProfile(
+        id=uuid.uuid4(),
+        account_id=organization.account_id,
+        name="Primary",
+        stt_provider="deepgram",
+        stt_api_key_ciphertext=encrypt_secret("profile-stt-key"),
+        tts_provider="cartesia",
+        tts_api_key_ciphertext=encrypt_secret("profile-tts-key"),
+        llm_call_provider="openai",
+        llm_call_api_key_ciphertext=encrypt_secret("profile-llm-key"),
+        llm_summary_provider="openai",
+        llm_summary_api_key_ciphertext=encrypt_secret("profile-llm-key"),
+    )
+    session.add(profile)
+    await session.flush()
+    job.provider_profile_id = profile.id
 
     application = Application(
         id=uuid.uuid4(),
@@ -106,7 +114,7 @@ async def test_a_live_call_issues_providers_to_the_agent_token(client, call):
     response = await client.get(f"/internal/calls/{call.id}/providers", headers=bearer(AGENT_TOKEN))
 
     assert response.status_code == 200
-    assert response.json()["stt"]["api_key"] == "env-stt-key"
+    assert response.json()["stt"]["api_key"] == "profile-stt-key"
 
 
 async def test_providers_reject_the_internal_token(client, call):

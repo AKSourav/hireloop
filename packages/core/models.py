@@ -7,7 +7,6 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
-    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -32,7 +31,6 @@ class Account(Base):
 
     id: Mapped[uuid.UUID] = uuid_pk()
     name: Mapped[str] = mapped_column(String)
-    provider_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -53,7 +51,6 @@ class Organization(Base):
     id: Mapped[uuid.UUID] = uuid_pk()
     account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id"))
     name: Mapped[str] = mapped_column(String)
-    provider_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -87,21 +84,42 @@ class Job(Base):
     title: Mapped[str] = mapped_column(String)
     rubric: Mapped[list] = mapped_column(JSON)
     question_plan: Mapped[dict] = mapped_column(JSON)
-    provider_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    provider_profile_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("provider_profiles.id"), nullable=True, index=True
+    )
     shortlist_rules: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class Secret(Base):
-    __tablename__ = "secrets"
+class ProviderProfile(Base):
+    __tablename__ = "provider_profiles"
     __table_args__ = (UniqueConstraint("account_id", "name"),)
 
     id: Mapped[uuid.UUID] = uuid_pk()
     account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id"), index=True)
     name: Mapped[str] = mapped_column(String)
-    ciphertext: Mapped[str] = mapped_column(Text)
-    last4: Mapped[str] = mapped_column(String)
-    key_version: Mapped[int] = mapped_column(SmallInteger, default=1)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    stt_provider: Mapped[str | None] = mapped_column(String, nullable=True)
+    stt_model: Mapped[str | None] = mapped_column(String, nullable=True)
+    stt_api_key_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
+    stt_base_url: Mapped[str | None] = mapped_column(String, nullable=True)
+
+    tts_provider: Mapped[str | None] = mapped_column(String, nullable=True)
+    tts_voice_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    tts_api_key_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
+    tts_base_url: Mapped[str | None] = mapped_column(String, nullable=True)
+
+    llm_call_provider: Mapped[str | None] = mapped_column(String, nullable=True)
+    llm_call_model: Mapped[str | None] = mapped_column(String, nullable=True)
+    llm_call_api_key_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
+    llm_call_base_url: Mapped[str | None] = mapped_column(String, nullable=True)
+
+    llm_summary_provider: Mapped[str | None] = mapped_column(String, nullable=True)
+    llm_summary_model: Mapped[str | None] = mapped_column(String, nullable=True)
+    llm_summary_api_key_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
+    llm_summary_base_url: Mapped[str | None] = mapped_column(String, nullable=True)
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()

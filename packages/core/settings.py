@@ -25,13 +25,6 @@ class Settings(BaseSettings):
     livekit_sip_trunk_id: str = ""
     agent_name: str = "hr-screener"
 
-    deepgram_api_key: str = ""
-    llm_api_key: str = ""
-    llm_base_url: str = ""
-    llm_call_model: str = ""
-    llm_summary_model: str = ""
-    tts_api_key: str = ""
-    tts_voice_id: str = ""
     provider_encryption_key: str = ""
 
     keycloak_url: str = ""
@@ -50,7 +43,7 @@ class Settings(BaseSettings):
     smtp_username: str = ""
     smtp_password: str = ""
     smtp_starttls: bool = False
-    smtp_from: str = "Hireloop <no-reply@aihr.local>"
+    smtp_from: str = "Hireloop <no-reply@hireloop.local>"
 
     assistant_retention_days: int = 30
 

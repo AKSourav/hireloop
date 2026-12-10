@@ -6,10 +6,10 @@ from temporalio import activity
 
 from core.db import async_session
 from core.fairness import protected_terms
-from core.models import AuditEvent, Call, Organization
+from core.models import AuditEvent, Call
 from core.models import CallSummary as CallSummaryRow
 from core.models import LlmUsage, Score
-from core.providers import resolve_providers
+from core.providers import resolve_providers_for_job
 from core.schemas import Turn
 from core.scoring import weighted_overall
 from core.settings import get_settings
@@ -36,16 +36,7 @@ async def summarize_call(input: SummarizeCallInput) -> None:
             return
 
         job = call.application.job
-        organization = await session.get(Organization, job.org_id)
-        summary_llm = None
-        if organization is not None:
-            try:
-                summary_llm = (await resolve_providers(session, organization, job)).llm_summary
-            except Exception as exc:
-                logger.warning(
-                    "falling back to platform summary model",
-                    extra={"call_id": input.call_id, "error": str(exc)},
-                )
+        summary_llm = (await resolve_providers_for_job(session, job)).llm_summary
 
         key = call.transcript_url.removeprefix(f"s3://{settings.s3_bucket}/")
         transcript_data = Storage().download_json(key)
@@ -54,7 +45,7 @@ async def summarize_call(input: SummarizeCallInput) -> None:
         summary, usage = await summarize_transcript(
             job.title, job.rubric, job.question_plan, transcript, summary_llm
         )
-        summary_model = (summary_llm.model if summary_llm else "") or settings.llm_summary_model
+        summary_model = summary_llm.model
 
         kept_flags, dropped_flags = [], []
         for flag in summary.red_flags:
@@ -62,7 +53,7 @@ async def summarize_call(input: SummarizeCallInput) -> None:
         summary.red_flags = kept_flags
 
         summary_terms = protected_terms(summary.summary)
-        moderation_categories = await moderate(summary.summary)
+        moderation_categories = await moderate(summary.summary, summary_llm)
 
         if dropped_flags or summary_terms or moderation_categories:
             logger.warning(

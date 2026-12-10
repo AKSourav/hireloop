@@ -28,10 +28,10 @@ The app reads these environment variables. The defaults match docker compose.
 
 | Variable | Default |
 | --- | --- |
-| `AIHR_API_URL` | `http://localhost:8000` |
-| `AIHR_KEYCLOAK_URL` | `http://localhost:8080` |
-| `AIHR_KEYCLOAK_REALM` | `aihr` |
-| `AIHR_KEYCLOAK_CLIENT_ID` | `aihr-desktop` |
+| `HIRELOOP_API_URL` | `http://localhost:8000` |
+| `HIRELOOP_KEYCLOAK_URL` | `http://localhost:8080` |
+| `HIRELOOP_KEYCLOAK_REALM` | `aihr` |
+| `HIRELOOP_KEYCLOAK_CLIENT_ID` | `aihr-desktop` |
 
 ## How it is put together
 

@@ -5,7 +5,7 @@ from cryptography.fernet import Fernet
 
 from core.logging import JsonFormatter
 from core.schemas import ResolvedProvider
-from core.secrets import SecretDecryptionError, decrypt_secret, encrypt_secret, last4
+from core.secrets import SecretDecryptionError, decrypt_secret, encrypt_secret
 from core.settings import get_settings
 
 SECRET = "sk-live-abcd1234efgh"
@@ -55,10 +55,6 @@ def test_a_malformed_key_raises(monkeypatch):
 
     with pytest.raises(RuntimeError):
         encrypt_secret(SECRET)
-
-
-def test_last4():
-    assert last4(SECRET) == "efgh"
 
 
 def test_the_api_key_is_absent_from_repr():

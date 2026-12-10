@@ -21,7 +21,7 @@ function h(tag, attrs, ...children) {
   return el;
 }
 
-const STORAGE_KEY = "aihr.org";
+const STORAGE_KEY = "hireloop.org";
 function remember(value) {
   try { localStorage.setItem(STORAGE_KEY, value); } catch { /* storage unavailable */ }
 }
@@ -111,11 +111,11 @@ function unwrap(res) {
 }
 
 const SENDERS = {
-  GET: (path) => window.aihr.get(path),
-  POST: (path, body) => window.aihr.post(path, body),
-  PUT: (path, body) => window.aihr.put(path, body),
-  PATCH: (path, body) => window.aihr.patch(path, body),
-  DELETE: (path) => window.aihr.del(path),
+  GET: (path) => window.hireloop.get(path),
+  POST: (path, body) => window.hireloop.post(path, body),
+  PUT: (path, body) => window.hireloop.put(path, body),
+  PATCH: (path, body) => window.hireloop.patch(path, body),
+  DELETE: (path) => window.hireloop.del(path),
 };
 
 async function api(method, path, body) {
@@ -125,11 +125,11 @@ async function api(method, path, body) {
 }
 
 async function upload(path, payload) {
-  return unwrap(await window.aihr.upload(path, payload));
+  return unwrap(await window.hireloop.upload(path, payload));
 }
 
 async function openFile(path, name) {
-  return unwrap(await window.aihr.openFile(path, name));
+  return unwrap(await window.hireloop.openFile(path, name));
 }
 
 // Re-reads a resume that failed (provider busy or out of credit, a timeout...). The stored PDF
@@ -193,7 +193,7 @@ async function submitSignup(event) {
   btn.disabled = true;
   btn.textContent = "Creating…";
 
-  const res = await window.aihr.signup({
+  const res = await window.hireloop.signup({
     email: $("signup-email").value.trim(),
     organization_name: $("signup-org").value.trim(),
   });
@@ -215,7 +215,7 @@ async function signIn() {
   const btn = $("login-btn");
   btn.disabled = true;
   btn.textContent = "Waiting for sign-in…";
-  const result = await window.aihr.login();
+  const result = await window.hireloop.login();
   btn.disabled = false;
   btn.textContent = "Sign in with Keycloak";
   if (!result.ok) return showLogin(result.error);
@@ -275,7 +275,7 @@ function fillOrgSelect() {
   select.disabled = false;
 }
 
-const NAV = new Set(["assistant", "jobs", "applications", "settings", "team", "secrets"]);
+const NAV = new Set(["assistant", "jobs", "applications", "team", "providers"]);
 
 function setActiveNav(name) {
   for (const el of document.querySelectorAll("[data-nav]")) {
@@ -295,14 +295,12 @@ async function route() {
   try {
     if (parts[0] === "assistant") {
       await assistantView();
-    } else if (parts[0] === "settings") {
-      await settingsView();
     } else if (parts[0] === "team") {
       await teamView();
-    } else if (parts[0] === "secrets") {
-      await secretsView();
+    } else if (parts[0] === "providers") {
+      await providerProfilesView();
     } else if (parts[0] === "jobs" && parts[1] === "new") {
-      newJobView();
+      await newJobView();
     } else if (parts[0] === "jobs" && parts[1]) {
       await jobView(parts[1]);
     } else if (parts[0] === "jobs") {
@@ -387,42 +385,53 @@ async function jobsView() {
               can("job:write") ? h("button", { class: "btn btn-primary", onclick: () => (location.hash = "#/jobs/new") }, "Create your first job") : null)))))));
 }
 
-// ---------------------------------------------------------------- create job
+// ---------------------------------------------------------- rubric / question editing
+//
+// Shared by newJobView() (creating a job) and jobView()'s inline edit mode
+// (editing an existing one), so the add/remove-dimension and add/remove-question
+// widgets, the AI drafting call, and the JobRequest body shape only exist once.
 
-function newJobView() {
-  const title = h("input", { class: "input", maxlength: "200", placeholder: "Senior Backend Engineer" });
-  const description = h("textarea", { class: "input", rows: "10", placeholder: "Paste the job description here, then draft with AI or fill the fields in yourself." });
-  const introPitch = h("textarea", { class: "input", rows: "4", placeholder: "How the AI opens the call" });
-  const maxMinutes = h("input", { class: "input", type: "number", min: "1", max: "60", step: "1", value: "15", style: "width:120px" });
-  const error = h("p", { class: "error" });
-  error.hidden = true;
+function makeRubricEditor(initialRubric) {
+  const rubric = (initialRubric || []).map((r) => ({
+    dimension: r.dimension || "",
+    weight: r.weight === undefined || r.weight === null ? "1" : String(r.weight),
+    description: r.description || "",
+  }));
+  const rows = h("div", {});
 
-  const rubric = [];
-  const questions = [];
-  let faq = [];
-  const rubricRows = h("div", {});
-  const questionRows = h("div", {});
-  const faqNote = h("p", { class: "hint" });
-
-  function drawRubric() {
-    rubricRows.replaceChildren(...(rubric.length
+  function draw() {
+    rows.replaceChildren(...(rubric.length
       ? rubric.map((d, i) =>
           h("div", { class: "actions", style: "margin-bottom:8px" },
             h("input", { class: "input", style: "flex:1 1 160px", placeholder: "Dimension", value: d.dimension, oninput: (e) => (d.dimension = e.target.value) }),
             h("input", { class: "input", type: "number", step: "0.05", min: "0", style: "width:90px", value: d.weight, oninput: (e) => (d.weight = e.target.value) }),
             h("input", { class: "input", style: "flex:2 1 240px", placeholder: "What a strong answer looks like", value: d.description, oninput: (e) => (d.description = e.target.value) }),
-            h("button", { class: "btn btn-sm", type: "button", onclick: () => { rubric.splice(i, 1); drawRubric(); } }, "Remove")))
+            h("button", { class: "btn btn-sm", type: "button", onclick: () => { rubric.splice(i, 1); draw(); } }, "Remove")))
       : [h("p", { class: "hint", style: "margin:0 0 8px" }, "No dimensions yet. The rubric is what scores the call — add at least one.")]));
   }
 
-  function drawQuestions() {
-    questionRows.replaceChildren(...(questions.length
+  draw();
+  return { rubric, rows, draw, add: () => { rubric.push({ dimension: "", weight: "1", description: "" }); draw(); } };
+}
+
+function makeQuestionEditor(initialQuestions) {
+  const questions = (initialQuestions || []).map((q) => ({
+    id: q.id || "",
+    text: q.text || "",
+    probe: q.probe || "",
+    required: q.required === undefined ? true : Boolean(q.required),
+    extract: Array.isArray(q.extract) ? q.extract.join(", ") : (q.extract || ""),
+  }));
+  const rows = h("div", {});
+
+  function draw() {
+    rows.replaceChildren(...(questions.length
       ? questions.map((q, i) =>
           h("div", { class: "rubric-item" },
             h("div", { class: "actions" },
               h("input", { class: "input", style: "width:160px", placeholder: "id", value: q.id, oninput: (e) => (q.id = e.target.value) }),
               h("input", { class: "input", style: "flex:1 1 240px", placeholder: "Question", value: q.text, oninput: (e) => (q.text = e.target.value) }),
-              h("button", { class: "btn btn-sm", type: "button", onclick: () => { questions.splice(i, 1); drawQuestions(); } }, "Remove")),
+              h("button", { class: "btn btn-sm", type: "button", onclick: () => { questions.splice(i, 1); draw(); } }, "Remove")),
             h("div", { class: "actions", style: "margin-top:8px" },
               h("input", { class: "input", style: "flex:1 1 200px", placeholder: "Probe (optional)", value: q.probe, oninput: (e) => (q.probe = e.target.value) }),
               h("input", { class: "input", style: "flex:1 1 200px", placeholder: "Extract (comma separated)", value: q.extract, oninput: (e) => (q.extract = e.target.value) }),
@@ -431,51 +440,111 @@ function newJobView() {
       : [h("p", { class: "hint", style: "margin:0" }, "No questions yet. A plan needs at least one.")]));
   }
 
-  function drawFaqNote() {
-    faqNote.hidden = !faq.length;
-    faqNote.textContent = `${faq.length} drafted FAQ answers will be saved with this job.`;
-  }
+  draw();
+  return { questions, rows, draw, add: () => { questions.push({ id: "", text: "", probe: "", required: true, extract: "" }); draw(); } };
+}
 
-  const draftBtn = h("button", { class: "btn", type: "button", onclick: () => draft() }, "Draft with AI");
+function drawFaqNote(faqNote, planState) {
+  faqNote.hidden = !planState.faq.length;
+  faqNote.textContent = `${planState.faq.length} drafted FAQ answers will be saved with this job.`;
+}
+
+// Builds the JobRequest body (title, rubric, question_plan) shared by create (POST /jobs)
+// and update (PUT /jobs/{job_id}).
+function buildJobRequestBody(titleInput, rubricEditor, questionEditor, introPitch, maxMinutes, planState, profileSelect) {
+  return {
+    title: titleInput.value.trim(),
+    ...(profileSelect ? { provider_profile_id: profileSelect.value || null } : {}),
+    rubric: rubricEditor.rubric.map((d) => ({
+      dimension: d.dimension.trim(),
+      weight: Number(d.weight),
+      description: d.description.trim(),
+    })),
+    question_plan: {
+      intro_pitch: introPitch.value.trim(),
+      questions: questionEditor.questions.map((q) => {
+        const extract = q.extract.split(",").map((s) => s.trim()).filter(Boolean);
+        return {
+          id: q.id.trim(),
+          text: q.text.trim(),
+          probe: q.probe.trim() || null,
+          required: q.required,
+          extract: extract.length ? extract : null,
+        };
+      }),
+      faq: planState.faq,
+      max_minutes: Number(maxMinutes.value),
+    },
+  };
+}
+
+// Calls POST /jobs/drafts and pours the result into an existing rubric/question editor pair.
+// Shared by newJobView() and jobView()'s edit mode.
+async function runDraft({ titleInput, description, rubricEditor, questionEditor, introPitch, maxMinutes, faqNote, planState, draftBtn }) {
+  const text = description.value.trim();
+  if (!text) return toast("Paste a job description first.", "bad");
+  draftBtn.disabled = true;
+  draftBtn.textContent = "Drafting…";
+
+  try {
+    const d = await api("POST", tenantPath("/jobs/drafts"), { title: titleInput.value.trim() || "Untitled role", description: text });
+    const plan = d.question_plan || {};
+    if (!titleInput.value.trim()) titleInput.value = d.title || "";
+    rubricEditor.rubric.splice(0, rubricEditor.rubric.length, ...(d.rubric || []).map((r) => ({
+      dimension: r.dimension || "", weight: String(r.weight), description: r.description || "",
+    })));
+    questionEditor.questions.splice(0, questionEditor.questions.length, ...(plan.questions || []).map((q) => ({
+      id: q.id || "", text: q.text || "", probe: q.probe || "", required: Boolean(q.required),
+      extract: Array.isArray(q.extract) ? q.extract.join(", ") : (q.extract || ""),
+    })));
+    introPitch.value = plan.intro_pitch || "";
+    maxMinutes.value = String(plan.max_minutes || 15);
+    planState.faq = plan.faq || [];
+    rubricEditor.draw();
+    questionEditor.draw();
+    drawFaqNote(faqNote, planState);
+    toast("Draft ready. Review it before saving.", "ok");
+  } catch (err) {
+    if (err.status === 401) return;
+    const text2 = {
+      503: "AI drafting isn't configured on the server.",
+      502: "The model didn't return a usable plan — fill the fields in yourself.",
+    }[err.status] || err.message;
+    toast(text2, "bad");
+  } finally {
+    draftBtn.disabled = false;
+    draftBtn.textContent = "Draft with AI";
+  }
+}
+
+// ---------------------------------------------------------------- create job
+
+async function newJobView() {
+  const title = h("input", { class: "input", maxlength: "200", placeholder: "Senior Backend Engineer" });
+  const description = h("textarea", { class: "input", rows: "10", placeholder: "Paste the job description here, then draft with AI or fill the fields in yourself." });
+  const introPitch = h("textarea", { class: "input", rows: "4", placeholder: "How the AI opens the call" });
+  const maxMinutes = h("input", { class: "input", type: "number", min: "1", max: "60", step: "1", value: "15", style: "width:120px" });
+  const error = h("p", { class: "error" });
+  error.hidden = true;
+
+  const profileSelect = h("select", { class: "select" });
+  profileSelect.append(new Option("None selected", ""));
+  const fetched = await optional(api("GET", accountPath("/provider-profiles")));
+  const profiles = fetched && !fetched.missing ? fetched : [];
+  for (const p of profiles) profileSelect.append(new Option(p.name, p.profile_id));
+  const defaultProfile = profiles.find((p) => p.is_default);
+  if (defaultProfile) profileSelect.value = defaultProfile.profile_id;
+
+  const rubricEditor = makeRubricEditor([]);
+  const questionEditor = makeQuestionEditor([]);
+  const planState = { faq: [] };
+  const faqNote = h("p", { class: "hint" });
+  drawFaqNote(faqNote, planState);
+
+  const draftBtn = h("button", { class: "btn", type: "button", onclick: () => runDraft({
+    titleInput: title, description, rubricEditor, questionEditor, introPitch, maxMinutes, faqNote, planState, draftBtn,
+  }) }, "Draft with AI");
   const saveBtn = h("button", { class: "btn btn-primary", type: "submit" }, "Create job");
-
-  async function draft() {
-    const text = description.value.trim();
-    if (!text) return toast("Paste a job description first.", "bad");
-    error.hidden = true;
-    draftBtn.disabled = true;
-    draftBtn.textContent = "Drafting…";
-
-    try {
-      const d = await api("POST", tenantPath("/jobs/drafts"), { title: title.value.trim() || "Untitled role", description: text });
-      const plan = d.question_plan || {};
-      if (!title.value.trim()) title.value = d.title || "";
-      rubric.splice(0, rubric.length, ...(d.rubric || []).map((r) => ({
-        dimension: r.dimension || "", weight: String(r.weight), description: r.description || "",
-      })));
-      questions.splice(0, questions.length, ...(plan.questions || []).map((q) => ({
-        id: q.id || "", text: q.text || "", probe: q.probe || "", required: Boolean(q.required),
-        extract: Array.isArray(q.extract) ? q.extract.join(", ") : (q.extract || ""),
-      })));
-      introPitch.value = plan.intro_pitch || "";
-      maxMinutes.value = String(plan.max_minutes || 15);
-      faq = plan.faq || [];
-      drawRubric();
-      drawQuestions();
-      drawFaqNote();
-      toast("Draft ready. Review it before saving.", "ok");
-    } catch (err) {
-      if (err.status === 401) return;
-      const text2 = {
-        503: "AI drafting isn't configured on the server.",
-        502: "The model didn't return a usable plan — fill the fields in yourself.",
-      }[err.status] || err.message;
-      toast(text2, "bad");
-    } finally {
-      draftBtn.disabled = false;
-      draftBtn.textContent = "Draft with AI";
-    }
-  }
 
   async function save() {
     error.hidden = true;
@@ -483,29 +552,7 @@ function newJobView() {
     saveBtn.textContent = "Saving…";
 
     try {
-      const created = await api("POST", tenantPath("/jobs"), {
-        title: title.value.trim(),
-        rubric: rubric.map((d) => ({
-          dimension: d.dimension.trim(),
-          weight: Number(d.weight),
-          description: d.description.trim(),
-        })),
-        question_plan: {
-          intro_pitch: introPitch.value.trim(),
-          questions: questions.map((q) => {
-            const extract = q.extract.split(",").map((s) => s.trim()).filter(Boolean);
-            return {
-              id: q.id.trim(),
-              text: q.text.trim(),
-              probe: q.probe.trim() || null,
-              required: q.required,
-              extract: extract.length ? extract : null,
-            };
-          }),
-          faq,
-          max_minutes: Number(maxMinutes.value),
-        },
-      });
+      const created = await api("POST", tenantPath("/jobs"), buildJobRequestBody(title, rubricEditor, questionEditor, introPitch, maxMinutes, planState, profileSelect));
       toast(`${created.title} is ready. Add candidates to start screening.`, "ok");
       location.hash = `#/jobs/${created.job_id}`;
     } catch (err) {
@@ -531,30 +578,33 @@ function newJobView() {
             h("div", {}, h("label", { class: "field-label" }, "Title"), title),
             h("div", {}, h("label", { class: "field-label" }, "Job description"), description),
             h("div", { class: "actions" }, draftBtn,
-              h("span", { class: "hint", style: "margin:0" }, "Drafting fills in the rubric and question plan below. Nothing is saved until you create the job."))))),
+              h("span", { class: "hint", style: "margin:0" }, "Drafting fills in the rubric and question plan below. Nothing is saved until you create the job."))),
+          profiles.length
+            ? h("div", { style: "margin-top:14px" },
+                h("label", { class: "field-label" }, "Provider profile"), profileSelect)
+            : h("p", { class: "hint", style: "margin-top:14px" },
+                "No provider profiles exist yet for this account — create one under Provider profiles before running a screening call.")),
+        ),
       h("div", { class: "card" },
         h("div", { class: "card-head" }, h("h2", {}, "Rubric"),
           h("span", { class: "muted" }, "dimension · weight · description")),
-        h("div", { class: "card-body" }, rubricRows,
-          h("button", { class: "btn btn-sm", type: "button", onclick: () => { rubric.push({ dimension: "", weight: "1", description: "" }); drawRubric(); } }, "Add dimension"))),
+        h("div", { class: "card-body" }, rubricEditor.rows,
+          h("button", { class: "btn btn-sm", type: "button", onclick: rubricEditor.add }, "Add dimension"))),
       h("div", { class: "card" },
         h("div", { class: "card-head" }, h("h2", {}, "Question plan")),
         h("div", { class: "card-body" },
           h("div", { class: "form", style: "margin:0 0 14px" },
             h("div", {}, h("label", { class: "field-label" }, "Intro pitch"), introPitch),
             h("div", {}, h("label", { class: "field-label" }, "Maximum minutes"), maxMinutes)),
-          questionRows,
+          questionEditor.rows,
           h("div", { style: "margin-top:14px" },
-            h("button", { class: "btn btn-sm", type: "button", onclick: () => { questions.push({ id: "", text: "", probe: "", required: true, extract: "" }); drawQuestions(); } }, "Add question")),
+            h("button", { class: "btn btn-sm", type: "button", onclick: questionEditor.add }, "Add question")),
           faqNote)),
       h("div", { class: "actions", style: "margin-top:16px" },
         saveBtn,
         h("button", { class: "btn", type: "button", onclick: () => (location.hash = "#/jobs") }, "Cancel")),
       error));
 
-  drawRubric();
-  drawQuestions();
-  drawFaqNote();
   title.focus();
 }
 
@@ -563,10 +613,6 @@ function newJobView() {
 async function jobView(jobId) {
   loading();
   const job = await api("GET", tenantPath(`/jobs/${jobId}`));
-  const rubric = Array.isArray(job.rubric) ? job.rubric : [];
-  const plan = job.question_plan || {};
-  const questions = plan.questions || [];
-  const faq = plan.faq || [];
 
   const panel = h("div", {});
   let open = "";
@@ -574,6 +620,122 @@ async function jobView(jobId) {
     open = open === name ? "" : name;
     panel.replaceChildren(...(open ? [h("div", { style: "margin-top:16px" }, build())] : []));
   };
+
+  const planHost = h("div", {});
+  let planEditing = false;
+
+  function drawPlanSection() {
+    planHost.replaceChildren(...(planEditing ? renderPlanEdit() : renderPlanReadOnly()));
+  }
+
+  function renderPlanReadOnly() {
+    const rubric = Array.isArray(job.rubric) ? job.rubric : [];
+    const plan = job.question_plan || {};
+    const questions = plan.questions || [];
+    const faq = plan.faq || [];
+    return [
+      h("div", { class: "card" },
+        h("div", { class: "card-head" }, h("h2", {}, "Rubric"),
+          h("span", { class: "muted" }, "dimension · weight · description"),
+          can("job:write")
+            ? h("button", { class: "btn btn-sm", onclick: () => { planEditing = true; drawPlanSection(); } }, "Edit")
+            : null),
+        h("div", { class: "card-body" }, rubric.length
+          ? rubric.map((d) =>
+              h("div", { class: "rubric-item" },
+                h("div", { class: "label" }, h("span", {}, humanize(d.dimension)), h("span", { class: "muted" }, `weight ${d.weight}`)),
+                h("div", { class: "evidence" }, d.description)))
+          : h("span", { class: "muted" }, "No rubric dimensions."))),
+      h("div", { class: "card" },
+        h("div", { class: "card-head" }, h("h2", {}, "Questions"),
+          h("span", { class: "muted" }, `up to ${plan.max_minutes || "—"} minutes`)),
+        plan.intro_pitch ? h("div", { class: "card-body" }, h("p", { class: "summary-text" }, plan.intro_pitch)) : null,
+        questions.length
+          ? h("table", { class: "table" },
+              h("thead", {}, h("tr", {}, ["#", "Question", "Probe", "Required"].map((t) => h("th", {}, t)))),
+              h("tbody", {}, questions.map((q, i) =>
+                h("tr", {},
+                  h("td", { class: "num muted" }, String(i + 1)),
+                  h("td", {}, q.text, h("span", { class: "secondary" }, q.id)),
+                  h("td", { class: "muted" }, q.probe || "—"),
+                  h("td", {}, q.required ? "yes" : "no")))))
+          : h("div", { class: "empty" }, "No questions in this plan.")),
+      h("div", { class: "card" },
+        h("div", { class: "card-head" }, h("h2", {}, "FAQ")),
+        faq.length
+          ? h("div", { class: "card-body" }, h("dl", { class: "kv" }, faq.flatMap((f) => [h("dt", {}, f.q), h("dd", {}, f.a)])))
+          : h("div", { class: "empty" }, "No FAQ answers.")),
+    ];
+  }
+
+  function renderPlanEdit() {
+    const plan = job.question_plan || {};
+    const rubricEditor = makeRubricEditor(job.rubric);
+    const questionEditor = makeQuestionEditor(plan.questions);
+    const description = h("textarea", { class: "input", rows: "4", placeholder: "Paste an updated job description to redraft with AI (optional)" });
+    const introPitch = h("textarea", { class: "input", rows: "4", placeholder: "How the AI opens the call" });
+    introPitch.value = plan.intro_pitch || "";
+    const maxMinutes = h("input", { class: "input", type: "number", min: "1", max: "60", step: "1", style: "width:120px" });
+    maxMinutes.value = String(plan.max_minutes || 15);
+    const planState = { faq: plan.faq || [] };
+    const faqNote = h("p", { class: "hint" });
+    drawFaqNote(faqNote, planState);
+    const error = h("p", { class: "error" });
+    error.hidden = true;
+    const titleInput = { value: job.title };
+
+    const draftBtn = h("button", { class: "btn", type: "button", onclick: () => runDraft({
+      titleInput, description, rubricEditor, questionEditor, introPitch, maxMinutes, faqNote, planState, draftBtn,
+    }) }, "Draft with AI");
+    const saveBtn = h("button", { class: "btn btn-primary", type: "button" }, "Save changes");
+    const cancelBtn = h("button", { class: "btn", type: "button", onclick: () => { planEditing = false; drawPlanSection(); } }, "Cancel");
+
+    saveBtn.addEventListener("click", async () => {
+      error.hidden = true;
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Saving…";
+      try {
+        const body = buildJobRequestBody(titleInput, rubricEditor, questionEditor, introPitch, maxMinutes, planState);
+        await api("PUT", tenantPath(`/jobs/${job.job_id}`), body);
+        toast("Job updated.", "ok");
+        route();
+      } catch (err) {
+        if (err.status === 401) return;
+        error.hidden = false;
+        error.textContent = err.message;
+      } finally {
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Save changes";
+      }
+    });
+
+    return [
+      h("div", { class: "card" },
+        h("div", { class: "card-head" }, h("h2", {}, "Rubric"),
+          h("span", { class: "muted" }, "dimension · weight · description")),
+        h("div", { class: "card-body" },
+          h("div", { class: "form", style: "margin:0 0 14px" },
+            h("div", {}, h("label", { class: "field-label" }, "Job description"), description),
+            h("div", { class: "actions" }, draftBtn,
+              h("span", { class: "hint", style: "margin:0" }, "Drafting replaces the rubric and question plan below with a new AI-generated one."))),
+          rubricEditor.rows,
+          h("button", { class: "btn btn-sm", type: "button", onclick: rubricEditor.add }, "Add dimension"))),
+      h("div", { class: "card" },
+        h("div", { class: "card-head" }, h("h2", {}, "Question plan")),
+        h("div", { class: "card-body" },
+          h("div", { class: "form", style: "margin:0 0 14px" },
+            h("div", {}, h("label", { class: "field-label" }, "Intro pitch"), introPitch),
+            h("div", {}, h("label", { class: "field-label" }, "Maximum minutes"), maxMinutes)),
+          questionEditor.rows,
+          h("div", { style: "margin-top:14px" },
+            h("button", { class: "btn btn-sm", type: "button", onclick: questionEditor.add }, "Add question")),
+          faqNote,
+          h("div", { class: "actions", style: "margin-top:16px" }, saveBtn, cancelBtn),
+          error)),
+    ];
+  }
+
+  drawPlanSection();
 
   const candidates = can("candidate:write")
     ? h("div", { class: "card" },
@@ -607,33 +769,7 @@ async function jobView(jobId) {
     rankedCard,
     rulesCard,
     providerCard,
-    h("div", { class: "card" },
-      h("div", { class: "card-head" }, h("h2", {}, "Rubric")),
-      h("div", { class: "card-body" }, rubric.length
-        ? rubric.map((d) =>
-            h("div", { class: "rubric-item" },
-              h("div", { class: "label" }, h("span", {}, humanize(d.dimension)), h("span", { class: "muted" }, `weight ${d.weight}`)),
-              h("div", { class: "evidence" }, d.description)))
-        : h("span", { class: "muted" }, "No rubric dimensions."))),
-    h("div", { class: "card" },
-      h("div", { class: "card-head" }, h("h2", {}, "Questions"),
-        h("span", { class: "muted" }, `up to ${plan.max_minutes || "—"} minutes`)),
-      plan.intro_pitch ? h("div", { class: "card-body" }, h("p", { class: "summary-text" }, plan.intro_pitch)) : null,
-      questions.length
-        ? h("table", { class: "table" },
-            h("thead", {}, h("tr", {}, ["#", "Question", "Probe", "Required"].map((t) => h("th", {}, t)))),
-            h("tbody", {}, questions.map((q, i) =>
-              h("tr", {},
-                h("td", { class: "num muted" }, String(i + 1)),
-                h("td", {}, q.text, h("span", { class: "secondary" }, q.id)),
-                h("td", { class: "muted" }, q.probe || "—"),
-                h("td", {}, q.required ? "yes" : "no")))))
-        : h("div", { class: "empty" }, "No questions in this plan.")),
-    h("div", { class: "card" },
-      h("div", { class: "card-head" }, h("h2", {}, "FAQ")),
-      faq.length
-        ? h("div", { class: "card-body" }, h("dl", { class: "kv" }, faq.flatMap((f) => [h("dt", {}, f.q), h("dd", {}, f.a)])))
-        : h("div", { class: "empty" }, "No FAQ answers.")));
+    planHost);
 }
 
 // Renders the test call's live-ish status inline in jobProviderCard. The test call is not
@@ -714,7 +850,21 @@ async function failedResumesCard(job) {
 }
 
 async function jobCandidatesCard(job, rules) {
-  const first = await optional(api("GET", tenantPath(`/jobs/${job.job_id}/candidates?limit=${PAGE}&offset=0`)));
+  let filter = "";
+  let qualifiedOnly = false;
+  // Bumped on every request so a slow, superseded fetch (e.g. an older debounced
+  // search) can't clobber a newer one's results when it resolves out of order.
+  let requestToken = 0;
+
+  function candidatesQuery(offset) {
+    const params = new URLSearchParams({ limit: String(PAGE), offset: String(offset) });
+    const q = filter.trim();
+    if (q) params.set("q", q);
+    if (qualifiedOnly) params.set("qualifies", "true");
+    return params.toString();
+  }
+
+  const first = await optional(api("GET", tenantPath(`/jobs/${job.job_id}/candidates?${candidatesQuery(0)}`)));
   if (first && first.missing) {
     return h("div", { class: "card" },
       h("div", { class: "card-head" }, h("h2", {}, "Candidates")),
@@ -723,8 +873,6 @@ async function jobCandidatesCard(job, rules) {
 
   let rows = first || [];
   let exhausted = rows.length < PAGE;
-  let filter = "";
-  let qualifiedOnly = false;
   const selected = new Set();
 
   const tbody = h("tbody");
@@ -733,21 +881,19 @@ async function jobCandidatesCard(job, rules) {
   const panel = h("div", {});
   const summarize = h("button", { class: "btn btn-primary btn-sm", onclick: runSummary }, "Summarize selected");
 
+  let searchTimer = null;
   const search = h("input", {
     class: "input", type: "search", placeholder: "Search name, email, stage",
-    oninput: (e) => { filter = e.target.value; draw(); },
+    oninput: (e) => {
+      filter = e.target.value;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => refetch(), 300);
+    },
   });
   const onlyBox = h("input", {
     type: "checkbox",
-    onchange: (e) => { qualifiedOnly = e.target.checked; draw(); },
+    onchange: (e) => { qualifiedOnly = e.target.checked; refetch(); },
   });
-
-  function visibleRows() {
-    const needle = filter.trim().toLowerCase();
-    return rows.filter((r) =>
-      (!qualifiedOnly || r.qualifies) &&
-      (!needle || [r.candidate_name, r.candidate_email, r.stage].some((v) => String(v).toLowerCase().includes(needle))));
-  }
 
   function scoreCell(value) {
     return value === null || value === undefined
@@ -756,12 +902,11 @@ async function jobCandidatesCard(job, rules) {
   }
 
   function draw() {
-    const visible = visibleRows();
     count.textContent = `${rows.length}${exhausted ? "" : "+"} candidates, best first`;
     summarize.disabled = selected.size < 2 || selected.size > 10;
     summarize.textContent = selected.size ? `Summarize ${selected.size} selected` : "Summarize selected";
 
-    tbody.replaceChildren(...(visible.length ? visible.map((r) => {
+    tbody.replaceChildren(...(rows.length ? rows.map((r) => {
       const box = h("input", {
         type: "checkbox",
         onclick: (e) => e.stopPropagation(),
@@ -785,24 +930,47 @@ async function jobCandidatesCard(job, rules) {
         h("td", { class: "num muted" }, fmtDate(r.created_at)));
     }) : [
       h("tr", {}, h("td", { colspan: "7" }, h("div", { class: "empty" },
-        rows.length
+        filter.trim() || qualifiedOnly
           ? "No candidates match."
           : "No candidates yet. Upload resumes above and they'll be scored and ranked here."))),
     ]));
-    more.hidden = exhausted || Boolean(filter.trim()) || qualifiedOnly;
+    more.hidden = exhausted;
+  }
+
+  // Re-fetches from the first page under the current filters — used whenever a filter
+  // changes, since the server-side filter applies across the whole candidate set, not
+  // just whatever pages happened to be loaded already.
+  async function refetch() {
+    const token = ++requestToken;
+    more.disabled = true;
+    try {
+      const next = await api("GET", tenantPath(`/jobs/${job.job_id}/candidates?${candidatesQuery(0)}`));
+      if (token !== requestToken) return; // a newer request already landed
+      rows = next;
+      exhausted = next.length < PAGE;
+      selected.clear();
+      draw();
+    } catch (err) {
+      if (err.status === 401) return;
+      toast(err.message, "bad");
+    } finally {
+      if (token === requestToken) more.disabled = false;
+    }
   }
 
   async function loadMore() {
+    const token = ++requestToken;
     more.disabled = true;
     try {
-      const next = await api("GET", tenantPath(`/jobs/${job.job_id}/candidates?limit=${PAGE}&offset=${rows.length}`));
+      const next = await api("GET", tenantPath(`/jobs/${job.job_id}/candidates?${candidatesQuery(rows.length)}`));
+      if (token !== requestToken) return;
       rows = rows.concat(next);
       exhausted = next.length < PAGE;
       draw();
     } catch (err) {
       toast(err.message, "bad");
     } finally {
-      more.disabled = false;
+      if (token === requestToken) more.disabled = false;
     }
   }
 
@@ -1306,19 +1474,18 @@ function picker(options, { value, blank }) {
   };
 }
 
-function slotEditor(slot, label, why, stored, secrets, inherited, blank, onMark) {
+function profileSlotEditor(slot, label, why, stored) {
   const entry = catalogue[slot] || {};
   const providerNames = Object.keys(entry);
-  const badge = h("span", { class: "badge info" }, "Overridden");
-  badge.hidden = true;
 
   const provider = picker(
     providerNames.map((name) => ({ value: name, label: entry[name].label })),
-    { value: stored.provider || "", blank });
+    { value: stored.provider || "", blank: "None selected" });
 
-  const secret = picker(
-    secrets.map((s) => ({ value: s.secret_id, label: `${s.name} · ••••${s.last4}` })),
-    { value: stored.secret_id || "", blank: blank === "Inherit" ? blank : "Platform default" });
+  const apiKey = h("input", {
+    class: "input", type: "password", autocomplete: "off",
+    placeholder: stored.has_api_key ? "Leave blank to keep the current key" : "Paste the key",
+  });
 
   const baseUrl = h("input", { class: "input", placeholder: "Base URL (optional)" });
   baseUrl.value = stored.base_url || "";
@@ -1334,34 +1501,25 @@ function slotEditor(slot, label, why, stored, secrets, inherited, blank, onMark)
   function drawValue() {
     const spec = fieldFor();
     const current = spec.field === "voice_id" ? stored.voice_id : stored.model;
-    value = picker(spec.options.map((o) => ({ value: o, label: o })), { value: current || "", blank });
-    value.onChange(mark);
+    value = picker(spec.options.map((o) => ({ value: o, label: o })), { value: current || "", blank: "None selected" });
     valueHost.replaceChildren(
       h("label", { class: "field-label" }, spec.field === "voice_id" ? "Voice" : "Model"),
       value.node);
   }
 
-  function mark() {
-    const changed = Boolean(provider.read() || secret.read() || (value && value.read()) || baseUrl.value.trim());
-    badge.hidden = !(blank === "Inherit" && changed);
-    onMark();
-  }
-
-  provider.onChange(() => { drawValue(); mark(); });
-  baseUrl.addEventListener("input", mark);
+  provider.onChange(drawValue);
   drawValue();
 
   const node = h("div", { class: "slot" },
     h("div", {},
-      h("div", { class: "slot-name" }, label, " ", badge),
+      h("div", { class: "slot-name" }, label),
       h("div", { class: "slot-why" }, why)),
     h("div", {},
       h("div", { class: "controls" },
         h("div", {}, h("label", { class: "field-label" }, "Provider"), provider.node),
-        h("div", {}, h("label", { class: "field-label" }, "Secret"), secret.node),
+        h("div", {}, h("label", { class: "field-label" }, "API key"), apiKey),
         valueHost,
-        h("div", {}, h("label", { class: "field-label" }, "Base URL"), baseUrl)),
-      inherited ? h("p", { class: "hint" }, inheritedLabel(slot, inherited)) : null));
+        h("div", {}, h("label", { class: "field-label" }, "Base URL"), baseUrl))));
 
   return {
     node,
@@ -1370,55 +1528,56 @@ function slotEditor(slot, label, why, stored, secrets, inherited, blank, onMark)
       const picked = value ? value.read() : null;
       return {
         provider: provider.read(),
-        secret_id: secret.read(),
+        api_key: apiKey.value || null,
         model: spec.field === "model" ? picked : null,
         voice_id: spec.field === "voice_id" ? picked : null,
         base_url: baseUrl.value.trim() || null,
       };
     },
-    overridden: () => Boolean(provider.read() || secret.read() || (value && value.read()) || baseUrl.value.trim()),
   };
 }
 
-function inheritedLabel(slot, inherited) {
-  const from = inherited[slot] || {};
-  const parts = [from.provider, from.model || from.voice_id].filter(Boolean);
-  return parts.length ? `Inherited: ${parts.join(" · ")}` : "Inherited: nothing set — this slot has no platform default and must be configured somewhere before it can be used";
-}
-
-function selectionFrom(list) {
+function profileSelectionFrom(list) {
   const out = {};
   SLOTS.forEach(([slot], i) => (out[slot] = list[i].read()));
   return out;
 }
 
-// Each slotCard keeps its own editors/overrideCounter rather than sharing module-level
-// state, because settingsView renders more than one slotCard on the same page — a shared
-// global here would make the second card's instance silently overwrite the first's, so
-// saving one card could persist the other card's field values instead.
-function slotCard(title, note, settings, secrets, inherited, blank, onSave, extraFoot) {
-  let editors = [];
-  const overrideCounter = inherited ? h("span", { class: "badge info" }, "Inheriting everything") : null;
-  function countOverrides() {
-    if (!overrideCounter) return;
-    const n = editors.filter((e) => e.overridden()).length;
-    overrideCounter.textContent = n === 0 ? "Inheriting everything" : n === 1 ? "1 override" : `${n} overrides`;
-  }
+function slotSummary(profile, slot) {
+  const entry = profile[slot] || {};
+  if (!entry.provider) return h("span", { class: "muted" }, "not set");
+  const value = entry.model || entry.voice_id;
+  return h("span", {}, `${entry.provider}${value ? ` · ${value}` : ""}`,
+    entry.has_api_key ? null : h("span", { class: "badge warn", style: "margin-left:4px" }, "no key"));
+}
 
-  editors = SLOTS.map(([slot, label, why]) =>
-    slotEditor(slot, label, why, (settings.selection || {})[slot] || {}, secrets, inherited, blank, countOverrides));
+// Shared by "New profile" and each row's "Edit" — a provider profile is a flat, complete
+// set of slots (no inheritance, no partial overrides), so one form shape covers both.
+function profileEditorCard(title, profile, onSave, onCancel) {
+  const name = h("input", { class: "input", maxlength: "120", placeholder: "OpenAI — production" });
+  name.value = profile.name || "";
+  const isDefault = h("input", { type: "checkbox" });
+  isDefault.checked = Boolean(profile.is_default);
+
+  const editors = SLOTS.map(([slot, label, why]) => profileSlotEditor(slot, label, why, profile[slot] || {}));
 
   const error = h("p", { class: "error" });
   error.hidden = true;
   const save = h("button", { class: "btn btn-primary" }, "Save");
+  const cancel = onCancel ? h("button", { class: "btn", type: "button", onclick: onCancel }, "Cancel") : null;
 
   save.addEventListener("click", async () => {
     error.hidden = true;
+    if (!name.value.trim()) {
+      error.hidden = false;
+      error.textContent = "Give this profile a name.";
+      return;
+    }
     save.disabled = true;
     save.textContent = "Saving…";
     try {
-      await onSave({ selection: selectionFrom(editors) });
-      toast("Provider settings saved.", "ok");
+      await onSave({ name: name.value.trim(), is_default: isDefault.checked, ...profileSelectionFrom(editors) });
+      toast("Provider profile saved.", "ok");
       route();
     } catch (err) {
       if (err.status !== 401) { error.hidden = false; error.textContent = err.message; }
@@ -1428,148 +1587,99 @@ function slotCard(title, note, settings, secrets, inherited, blank, onSave, extr
     }
   });
 
-  countOverrides();
   return h("div", { class: "card" },
-    h("div", { class: "card-head" }, h("h2", {}, title), overrideCounter),
-    note ? h("div", { class: "card-body" }, h("p", { class: "hint", style: "margin:0" }, note)) : null,
+    h("div", { class: "card-head" }, h("h2", {}, title)),
+    h("div", { class: "card-body" },
+      h("div", { class: "controls" },
+        h("div", {}, h("label", { class: "field-label" }, "Name"), name),
+        h("label", { class: "hint", style: "margin:0;display:flex;align-items:center;gap:6px" },
+          isDefault, "Make this the account's default profile"))),
     ...editors.map((e) => e.node),
-    h("div", { class: "foot" }, error, h("div", { class: "actions" }, extraFoot || null, save)));
+    h("div", { class: "foot" }, error, h("div", { class: "actions" }, cancel, save)));
 }
 
-async function secretsView() {
+async function providerProfilesView() {
   loading();
   await loadCatalogue();
-  let rows;
+  let profiles;
   try {
-    rows = await api("GET", accountPath("/secrets"));
+    profiles = await api("GET", accountPath("/provider-profiles"));
   } catch (err) {
     return ownerOnly(err);
   }
 
-  const name = h("input", { class: "input", placeholder: "OpenAI — production" });
-  const value = h("input", { class: "input", type: "password", autocomplete: "off", placeholder: "Paste the key" });
-  const error = h("p", { class: "error" });
-  error.hidden = true;
-  const form = h("div", { class: "card" });
-  form.hidden = true;
+  const formHost = h("div", {});
+  const closeForm = () => formHost.replaceChildren();
 
-  const add = h("button", { class: "btn btn-primary" }, "New secret");
-  add.addEventListener("click", () => {
-    form.hidden = !form.hidden;
-    add.textContent = form.hidden ? "New secret" : "Cancel";
-    if (!form.hidden) name.focus();
-  });
+  const addBtn = h("button", { class: "btn btn-primary" }, "New profile");
+  addBtn.addEventListener("click", () => formHost.replaceChildren(profileEditorCard(
+    "New provider profile", {}, (body) => api("POST", accountPath("/provider-profiles"), body), closeForm)));
 
-  const create = h("button", { class: "btn btn-primary" }, "Save secret");
-  create.addEventListener("click", async () => {
-    error.hidden = true;
+  function showEditForm(profile) {
+    formHost.replaceChildren(profileEditorCard(
+      `Edit ${profile.name}`,
+      profile,
+      (body) => api("PUT", accountPath(`/provider-profiles/${profile.profile_id}`), body),
+      closeForm));
+    formHost.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  async function makeDefault(profile, button) {
+    button.disabled = true;
     try {
-      await api("POST", accountPath("/secrets"), { name: name.value.trim(), value: value.value });
-      value.value = "";
-      toast("Secret saved.", "ok");
+      await api("POST", accountPath(`/provider-profiles/${profile.profile_id}/default`));
+      toast(`${profile.name} is now the default.`, "ok");
       route();
     } catch (err) {
-      if (err.status !== 401) { error.hidden = false; error.textContent = err.message; }
+      button.disabled = false;
+      if (err.status !== 401) toast(err.message, "bad");
     }
-  });
-
-  form.replaceChildren(
-    h("div", { class: "card-head" }, h("h2", {}, "New secret")),
-    h("div", { class: "card-body" },
-      h("div", { class: "controls" },
-        h("div", {}, h("label", { class: "field-label" }, "Name"), name),
-        h("div", {}, h("label", { class: "field-label" }, "Value"), value)),
-      h("div", { class: "actions", style: "margin-top:12px" }, create),
-      error));
-
-  // Rotate or rename: the secret keeps its id, so every provider slot that uses it follows.
-  const replaceCard = h("div", { class: "card" });
-  replaceCard.hidden = true;
-
-  function openReplace(row) {
-    const newName = h("input", { class: "input", maxlength: "120" });
-    newName.value = row.name;
-    const newValue = h("input", { class: "input", type: "password", autocomplete: "off", placeholder: "Paste the new key (leave empty to keep it)" });
-    const replaceError = h("p", { class: "error" });
-    replaceError.hidden = true;
-    const save = h("button", { class: "btn btn-primary" }, "Save");
-    const cancel = h("button", { class: "btn" }, "Cancel");
-    cancel.addEventListener("click", () => (replaceCard.hidden = true));
-    save.addEventListener("click", async () => {
-      replaceError.hidden = true;
-      const body = {};
-      if (newName.value.trim() && newName.value.trim() !== row.name) body.name = newName.value.trim();
-      if (newValue.value) body.value = newValue.value;
-      if (!Object.keys(body).length) {
-        replaceError.hidden = false;
-        replaceError.textContent = "Change the name or paste a new value.";
-        return;
-      }
-      save.disabled = true;
-      try {
-        await api("PUT", accountPath(`/secrets/${row.secret_id}`), body);
-        newValue.value = "";
-        toast(body.value ? `${row.name} rotated. Everything using it picks up the new key.` : "Secret renamed.", "ok");
-        route();
-      } catch (err) {
-        save.disabled = false;
-        if (err.status !== 401) { replaceError.hidden = false; replaceError.textContent = err.message; }
-      }
-    });
-    replaceCard.replaceChildren(
-      h("div", { class: "card-head" }, h("h2", {}, `Replace ${row.name}`)),
-      h("div", { class: "card-body" },
-        h("div", { class: "controls" },
-          h("div", {}, h("label", { class: "field-label" }, "Name"), newName),
-          h("div", {}, h("label", { class: "field-label" }, "New value"), newValue)),
-        row.used_by.length ? h("p", { class: "hint" }, `Used by ${row.used_by.join(", ")}. They switch to the new value immediately.`) : null,
-        h("div", { class: "actions", style: "margin-top:12px" }, save, cancel),
-        replaceError));
-    replaceCard.hidden = false;
-    newValue.focus();
   }
 
-  const body = h("tbody");
-  const draw = () => body.replaceChildren(...(rows.length ? rows.map(secretRow) : [
-    h("tr", {}, h("td", { colspan: "5" }, h("div", { class: "empty" }, "No secrets yet.")))]));
+  async function remove(profile, button) {
+    if (!confirm(`Delete "${profile.name}"? This cannot be undone.`)) return;
+    button.disabled = true;
+    try {
+      await api("DELETE", accountPath(`/provider-profiles/${profile.profile_id}`));
+      toast("Provider profile deleted.", "ok");
+      route();
+    } catch (err) {
+      button.disabled = false;
+      if (err.status !== 401) toast(err.message, "bad");
+    }
+  }
 
-  function secretRow(row) {
-    const replace = h("button", { class: "btn btn-sm", onclick: () => openReplace(row) }, "Replace");
-    const remove = h("button", { class: "btn btn-sm btn-ghost" }, "Delete");
-    remove.addEventListener("click", async () => {
-      remove.disabled = true;
-      try {
-        await api("DELETE", accountPath(`/secrets/${row.secret_id}`));
-        toast("Secret deleted.", "ok");
-        route();
-      } catch (err) {
-        remove.disabled = false;
-        if (err.status !== 401) toast(err.message, "bad");
-      }
-    });
+  function row(profile) {
+    const edit = h("button", { class: "btn btn-sm", onclick: () => showEditForm(profile) }, "Edit");
+    const makeDefaultBtn = profile.is_default ? null : h("button", { class: "btn btn-sm" }, "Make default");
+    if (makeDefaultBtn) makeDefaultBtn.addEventListener("click", () => makeDefault(profile, makeDefaultBtn));
+    const del = h("button", { class: "btn btn-sm btn-ghost" }, "Delete");
+    del.addEventListener("click", () => remove(profile, del));
+
     return h("tr", {},
-      h("td", {}, h("div", { class: "name" }, row.name)),
-      h("td", { class: "num" }, `••••${row.last4}`),
-      h("td", {}, row.used_by.length
-        ? row.used_by.map((u) => h("span", { class: "badge ok", style: "margin-right:4px" }, u))
-        : h("span", { class: "badge warn" }, "Not used yet")),
-      h("td", {}, fmtDate(row.created_at)),
-      h("td", { style: "text-align:right;white-space:nowrap" }, replace, remove));
+      h("td", {}, h("div", { class: "name" }, profile.name), profile.is_default ? h("span", { class: "badge ok" }, "Default") : null),
+      ...SLOTS.map(([slot]) => h("td", {}, slotSummary(profile, slot))),
+      h("td", {}, profile.used_by_jobs.length
+        ? profile.used_by_jobs.map((j) => h("span", { class: "badge ok", style: "margin-right:4px" }, j))
+        : h("span", { class: "muted" }, "Not used yet")),
+      h("td", { style: "text-align:right;white-space:nowrap" }, edit, makeDefaultBtn, del));
   }
-  draw();
 
   render(
     h("div", { class: "page-head" },
-      h("div", {}, h("h1", {}, "Secrets"),
-        h("div", { class: "sub" }, "Keys you store once and point providers at.")),
-      h("div", { class: "toolbar" }, add)),
-    form,
-    replaceCard,
+      h("div", {}, h("h1", {}, "Provider profiles"),
+        h("div", { class: "sub" },
+          "Keys and models for speech-to-text, text-to-speech, the live conversation and rubric " +
+          "scoring. The platform has no default of its own — every account brings its own keys.")),
+      h("div", { class: "toolbar" }, addBtn)),
+    formHost,
     h("div", { class: "card" },
       h("table", { class: "table" },
-        h("thead", {}, h("tr", {}, ["Name", "Value", "Used by", "Added", ""].map((t) => h("th", {}, t)))),
-        body)),
-    h("p", { class: "hint" }, "A stored value is never shown again — only replaced or deleted."));
+        h("thead", {}, h("tr", {}, ["Name", ...SLOTS.map(([, label]) => label), "Used by", ""].map((t) => h("th", {}, t)))),
+        h("tbody", {}, profiles.length
+          ? profiles.map(row)
+          : [h("tr", {}, h("td", { colspan: String(SLOTS.length + 3) },
+              h("div", { class: "empty" }, "No provider profiles yet. Create one to run jobs.")))]))));
 }
 
 // ---------------------------------------------------------------- team
@@ -1770,129 +1880,68 @@ async function teamView() {
 function ownerOnly(err) {
   if (err.status === 401) return;
   const text = err.status === 403 || err.status === 404
-    ? "Provider settings are owner-only. Ask the account owner to register keys and pick models."
+    ? "Provider profiles are owner-only. Ask the account owner to register keys and pick models."
     : err.message;
   render(h("div", { class: "card" }, h("div", { class: "empty" }, text)));
-}
-
-// Per slot, per field: the org value wins if set, else the account value, else nothing —
-// there is no platform default (packages/core/providers.py raises ProviderNotConfigured
-// when neither tier picks a provider). Mirrors merge_slot()'s job-over-org precedence one
-// tier up (org-over-account), so the "Source" column here reports the same precedence the
-// server actually resolves with.
-function effectiveField(org, account, field) {
-  if (org && org[field] != null && org[field] !== "") return [org[field], "Organization"];
-  if (account && account[field] != null && account[field] !== "") return [account[field], "Account"];
-  return [null, "Not set"];
-}
-
-function effectiveOverviewCard(accountSelection, orgSelection, secrets) {
-  const secretLabel = (id) => {
-    if (!id) return h("span", { class: "muted" }, "platform key");
-    const found = secrets.find((s) => s.secret_id === id);
-    return found ? `${found.name} · ••••${found.last4}` : h("span", { class: "muted" }, "a deleted secret");
-  };
-  const tierBadge = (tier) =>
-    h("span", { class: `badge ${tier === "Organization" ? "info" : tier === "Account" ? "ok" : "bad"}` }, tier);
-
-  const rows = SLOTS.map(([slot, label]) => {
-    const org = orgSelection[slot] || {};
-    const account = accountSelection[slot] || {};
-    const [provider, providerTier] = effectiveField(org, account, "provider");
-    const valueField = (provider && catalogue[slot] && catalogue[slot][provider] && catalogue[slot][provider].field) || "model";
-    const [value, valueTier] = effectiveField(org, account, valueField);
-    const [secretId, secretTier] = effectiveField(org, account, "secret_id");
-
-    // Report whichever field is the most specific (closest-to-the-job) tier, since a slot's
-    // provider/model/secret can each be overridden independently.
-    const order = { Organization: 2, Account: 1, "Not set": 0 };
-    const tier = [providerTier, valueTier, secretTier]
-      .reduce((best, t) => (order[t] > order[best] ? t : best), "Not set");
-
-    return h("tr", {},
-      h("td", {}, label),
-      h("td", {}, provider
-        ? `${provider}${value ? ` · ${value}` : ""}`
-        : h("span", { class: "error" }, "Not configured — required before this slot can be used")),
-      h("td", {}, secretLabel(secretId)),
-      h("td", {}, tierBadge(tier)));
-  });
-
-  return h("div", { class: "card" },
-    h("div", { class: "card-head" }, h("h2", {}, "What's in effect"),
-      h("span", { class: "muted" }, "for this organization")),
-    h("div", { class: "card-body" },
-      h("p", { class: "hint", style: "margin:0" },
-        "The value each slot resolves to right now, and which tier it comes from. A job can still " +
-        "override any of these from its own posting (see that job's “Voice and models” card).")),
-    h("table", { class: "table" },
-      h("thead", {}, h("tr", {}, ["Slot", "Effective value", "Secret", "Source"].map((t) => h("th", {}, t)))),
-      h("tbody", {}, rows)));
-}
-
-async function settingsView() {
-  loading();
-  await loadCatalogue();
-  let account, org, secrets;
-  try {
-    [account, org, secrets] = await Promise.all([
-      api("GET", accountPath("/provider-settings")),
-      api("GET", accountPath(`/tenants/${state.org.org_id}/provider-settings`)),
-      api("GET", accountPath("/secrets")),
-    ]);
-  } catch (err) {
-    return ownerOnly(err);
-  }
-
-  render(
-    h("div", { class: "page-head" },
-      h("div", {}, h("h1", {}, "Settings"),
-        h("div", { class: "sub" }, `Speech, voice and model providers for ${state.org.org_name}.`)),
-      h("div", { class: "toolbar" },
-        h("a", { class: "btn btn-sm", href: "#/secrets" }, "Manage secrets"))),
-    effectiveOverviewCard(account.selection, org.selection, secrets),
-    slotCard(
-      "Organization defaults",
-      "Every job here inherits these. A blank field follows the account.",
-      org, secrets, org.inherited || {}, "Inherit",
-      (body) => api("PUT", accountPath(`/tenants/${state.org.org_id}/provider-settings`), body)),
-    slotCard(
-      "Account defaults",
-      "The account-wide fallback. An organization or a job overrides these field by field.",
-      account, secrets, null, "Platform default",
-      (body) => api("PUT", accountPath("/provider-settings"), body)),
-    h("p", { class: "hint" }, "A single job can override any of these from its own posting."));
 }
 
 async function jobProviderCard(job) {
   await loadCatalogue();
   const host = h("div", {});
   const testStatus = h("div", {});
-  // call:create (recruiters and up) and job:write (admins and up, required to read/edit a
-  // job's provider overrides) are separate permissions — a recruiter can run a test call
-  // without being able to see or change this role's provider settings, so the button must
-  // not live inside the try block below, which depends on job:write succeeding.
+  // call:create (recruiters and up) and job:write (admins and up, required to pick a job's
+  // provider profile) are separate permissions — a recruiter can run a test call without
+  // being able to change which profile this job uses, so the button must not live inside the
+  // try block below, which depends on job:write succeeding.
   const testBtn = can("call:create")
     ? h("button", { class: "btn", type: "button", onclick: () => startTestCall(job, testStatus) }, "Test the AI agent")
     : null;
 
   try {
-    const data = await api("GET", tenantPath(`/jobs/${job.job_id}/provider-settings`));
-    host.replaceChildren(slotCard(
-      "Voice and models",
-      "Blank fields follow this tenant, then the account.",
-      data,
-      data.secrets,
-      data.inherited,
-      "Inherit",
-      (body) => api("PUT", tenantPath(`/jobs/${job.job_id}/provider-settings`), body),
-      testBtn));
+    const [profiles, current] = await Promise.all([
+      api("GET", accountPath("/provider-profiles")),
+      api("GET", tenantPath(`/jobs/${job.job_id}/provider-profile`)),
+    ]);
+
+    const sel = h("select", { class: "select" });
+    sel.append(new Option("None selected", ""));
+    for (const p of profiles) sel.append(new Option(p.name, p.profile_id));
+    sel.value = current.provider_profile_id || "";
+    sel.disabled = !can("job:write");
+
+    const error = h("p", { class: "error" });
+    error.hidden = true;
+
+    sel.addEventListener("change", async () => {
+      error.hidden = true;
+      try {
+        await api("PUT", tenantPath(`/jobs/${job.job_id}/provider-profile`), {
+          provider_profile_id: sel.value || null,
+        });
+        toast("Provider profile updated.", "ok");
+      } catch (err) {
+        if (err.status === 401) return;
+        error.hidden = false;
+        error.textContent = err.message;
+        sel.value = current.provider_profile_id || "";
+      }
+    });
+
+    host.replaceChildren(h("div", { class: "card" },
+      h("div", { class: "card-head" }, h("h2", {}, "Provider profile"),
+        h("a", { class: "btn btn-sm", href: "#/providers" }, "Manage profiles")),
+      h("div", { class: "card-body" },
+        profiles.length ? null : h("p", { class: "hint", style: "margin:0 0 10px" },
+          "No provider profiles exist yet for this account."),
+        h("div", {}, h("label", { class: "field-label" }, "Active profile"), sel),
+        error),
+      h("div", { class: "foot" }, h("div", { class: "actions" }, testBtn))));
   } catch (err) {
     if (err.status === 401) return host;
     host.replaceChildren(h("div", { class: "card" },
-      h("div", { class: "card-head" }, h("h2", {}, "Voice and models")),
+      h("div", { class: "card-head" }, h("h2", {}, "Provider profile")),
       h("div", { class: "empty" }, err.status === 403
-        ? "You don't have permission to change this role's providers."
+        ? "You don't have permission to change this job's provider profile."
         : err.message),
       testBtn ? h("div", { class: "foot" }, h("div", { class: "actions" }, testBtn)) : null));
   }
@@ -2590,7 +2639,7 @@ $("login-btn").addEventListener("click", signIn);
 $("signup-toggle").addEventListener("click", () => showSignup($("signup").hidden));
 $("signup").addEventListener("submit", submitSignup);
 $("logout-btn").addEventListener("click", async () => {
-  await window.aihr.logout();
+  await window.hireloop.logout();
   state.me = null;
   state.org = null;
   showLogin();
@@ -2628,7 +2677,7 @@ $("org-select").addEventListener("change", async (e) => {
 window.addEventListener("hashchange", route);
 
 (async () => {
-  const status = await window.aihr.status();
+  const status = await window.hireloop.status();
   $("login-env").textContent = `API ${status.apiUrl} · Keycloak ${status.keycloakUrl}`;
   if (status.signedIn) await enterApp();
   else showLogin();

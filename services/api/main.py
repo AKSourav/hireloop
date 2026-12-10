@@ -19,7 +19,7 @@ from services.api.routes import (
     opa,
     organizations,
     platform,
-    provider_config,
+    provider_profiles,
     public_invites,
     resumes,
     screenings,
@@ -39,7 +39,7 @@ async def lifespan(app: FastAPI):
         yield
 
 
-app = FastAPI(title="aihr-api", lifespan=lifespan)
+app = FastAPI(title="hireloop-api", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -53,8 +53,8 @@ app.include_router(account.router)
 app.include_router(internal_calls.router)
 app.include_router(opa.router)
 app.include_router(platform.router)
-app.include_router(provider_config.router)
-app.include_router(provider_config.catalogue_router)
+app.include_router(provider_profiles.router)
+app.include_router(provider_profiles.catalogue_router)
 app.include_router(tenant.router)
 app.include_router(jobs.router)
 app.include_router(candidates.router)

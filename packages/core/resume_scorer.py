@@ -9,7 +9,6 @@ from openai.types.chat import ChatCompletionMessageParam
 
 from core.llm import client as llm_client
 from core.schemas import ResolvedProvider, ResumeScore, TokenUsage
-from core.settings import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +59,7 @@ def _filter_scores(score: ResumeScore, rubric: list[dict]) -> ResumeScore:
     return score
 
 
-def _client(llm: ResolvedProvider | None = None) -> AsyncOpenAI:
+def _client(llm: ResolvedProvider) -> AsyncOpenAI:
     return llm_client(llm, timeout=SCORE_TIMEOUT_S)
 
 
@@ -68,12 +67,11 @@ async def score_resume(
     job_title: str,
     rubric: list[dict],
     resume_text: str,
-    resume_data: dict | None = None,
-    llm: ResolvedProvider | None = None,
+    resume_data: dict | None,
+    llm: ResolvedProvider,
 ) -> tuple[ResumeScore, TokenUsage]:
-    settings = get_settings()
     client = _client(llm)
-    model = (llm.model if llm else "") or settings.llm_summary_model
+    model = llm.model
 
     messages: list[ChatCompletionMessageParam] = [
         {"role": "system", "content": render_score_prompt(job_title, rubric)},

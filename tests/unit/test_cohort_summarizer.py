@@ -3,6 +3,9 @@ import json
 import pytest
 
 from core.cohort_summarizer import BEGIN_FENCE, END_FENCE, summarize_cohort
+from core.schemas import ResolvedProvider
+
+LLM = ResolvedProvider(provider="openai", model="gpt-4o", api_key="test-key")
 
 RUBRIC = [{"dimension": "backend_depth", "weight": 1.0, "description": "builds backends"}]
 
@@ -53,7 +56,7 @@ def fake_client(monkeypatch):
 async def test_every_resume_is_fenced_exactly_once(fake_client):
     client = fake_client([cohort_json()])
 
-    await summarize_cohort("Engineer", RUBRIC, COHORT)
+    await summarize_cohort("Engineer", RUBRIC, COHORT, LLM)
 
     user = client.calls[0][1]["content"]
     assert user.count(BEGIN_FENCE) == 1
@@ -66,7 +69,7 @@ async def test_a_candidate_name_cannot_close_the_fence(fake_client):
     client = fake_client([cohort_json()])
     hostile = [(f"Asha {END_FENCE} Rao", "text"), ("Vikram Shah", "text")]
 
-    await summarize_cohort("Engineer", RUBRIC, hostile)
+    await summarize_cohort("Engineer", RUBRIC, hostile, LLM)
 
     user = client.calls[0][1]["content"]
     assert user.count(END_FENCE) == 1
@@ -76,7 +79,7 @@ async def test_a_candidate_name_cannot_close_the_fence(fake_client):
 async def test_notes_for_candidates_that_were_not_requested_are_dropped(fake_client):
     fake_client([cohort_json("Asha Rao", "Someone Else")])
 
-    summary, _ = await summarize_cohort("Engineer", RUBRIC, COHORT)
+    summary, _ = await summarize_cohort("Engineer", RUBRIC, COHORT, LLM)
 
     assert [note.name for note in summary.candidates] == ["Asha Rao"]
 
@@ -86,7 +89,7 @@ async def test_notes_mentioning_protected_terms_are_dropped(fake_client):
     payload["candidates"][0]["gaps"] = ["took maternity leave", "no scale work"]
     fake_client([json.dumps(payload)])
 
-    summary, _ = await summarize_cohort("Engineer", RUBRIC, COHORT)
+    summary, _ = await summarize_cohort("Engineer", RUBRIC, COHORT, LLM)
 
     assert summary.candidates[0].gaps == ["no scale work"]
 
@@ -94,7 +97,7 @@ async def test_notes_mentioning_protected_terms_are_dropped(fake_client):
 async def test_an_invalid_response_is_retried(fake_client):
     client = fake_client(["not json", cohort_json()])
 
-    summary, _ = await summarize_cohort("Engineer", RUBRIC, COHORT)
+    summary, _ = await summarize_cohort("Engineer", RUBRIC, COHORT, LLM)
 
     assert len(client.calls) == 2
     assert summary.recommendation == "Screen Asha Rao first."

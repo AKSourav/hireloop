@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.provider_errors import friendly_resume_error
 from core.models import Application, AuditEvent, Candidate, Job, Organization, Resume
-from core.providers import resolve_providers
+from core.providers import ProviderNotConfigured, resolve_default_llm, resolve_providers_for_job
 from core.resume_extractor import PROMPT_VERSION, extract_resume
 from core.resume_parser import ResumeParseError, extract_text
 from core.schemas import EMAIL_RE
@@ -216,17 +216,14 @@ async def ingest_resume(session: AsyncSession, resume_id: UUID) -> str | None:
         logger.info("resume could not be parsed", extra={"resume_id": str(resume_id)})
         return None
 
-    organization = await session.get(Organization, resume.org_id)
     job = await session.get(Job, resume.job_id) if resume.job_id else None
-    llm = None
-    if organization is not None:
-        try:
-            llm = (await resolve_providers(session, organization, job)).llm_summary
-        except Exception as exc:
-            logger.warning(
-                "falling back to platform extraction model",
-                extra={"resume_id": str(resume_id), "error": str(exc)},
-            )
+    if job is not None and job.provider_profile_id is not None:
+        llm = (await resolve_providers_for_job(session, job)).llm_summary
+    else:
+        organization = await session.get(Organization, resume.org_id)
+        if organization is None:
+            raise ProviderNotConfigured("organization not found")
+        llm = await resolve_default_llm(session, organization.account_id)
 
     extract, usage = await extract_resume(text, llm)
 
@@ -261,7 +258,7 @@ async def ingest_resume(session: AsyncSession, resume_id: UUID) -> str | None:
 
     resume.text = text
     resume.data = extract.model_dump(mode="json")
-    resume.model_version = (llm.model if llm else "") or settings.llm_summary_model
+    resume.model_version = llm.model
     resume.prompt_version = PROMPT_VERSION
     resume.status = READY
 

@@ -1,11 +1,14 @@
 import uuid
 
 import pytest
+from cryptography.fernet import Fernet
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.models import Application, AuditEvent, Candidate, Job, LlmUsage, Resume, Score
+from core.models import Application, AuditEvent, Candidate, Job, LlmUsage, ProviderProfile, Resume, Score
 from core.schemas import ResumeScore, RubricScore, TokenUsage
+from core.secrets import encrypt_secret
+from core.settings import get_settings
 
 RUBRIC = [
     {"dimension": "backend_depth", "weight": 0.75, "description": "builds backends"},
@@ -37,11 +40,38 @@ def activity(monkeypatch):
     return install
 
 
+@pytest.fixture(autouse=True)
+def provider_env(monkeypatch):
+    monkeypatch.setenv("PROVIDER_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 @pytest.fixture
 async def scored_job(session: AsyncSession, two_tenants):
     job = await session.get(Job, two_tenants["job_a"])
     assert job is not None
     job.rubric = RUBRIC
+
+    profile = ProviderProfile(
+        id=uuid.uuid4(),
+        account_id=two_tenants["account"],
+        name="Primary",
+        stt_provider="deepgram",
+        stt_api_key_ciphertext=encrypt_secret("test-key"),
+        tts_provider="cartesia",
+        tts_api_key_ciphertext=encrypt_secret("test-key"),
+        llm_call_provider="openai",
+        llm_call_model="test-model",
+        llm_call_api_key_ciphertext=encrypt_secret("test-key"),
+        llm_summary_provider="openai",
+        llm_summary_model="test-model",
+        llm_summary_api_key_ciphertext=encrypt_secret("test-key"),
+    )
+    session.add(profile)
+    await session.flush()
+    job.provider_profile_id = profile.id
     await session.flush()
     return job
 

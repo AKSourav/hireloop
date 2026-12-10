@@ -9,7 +9,6 @@ from openai.types.chat import ChatCompletionMessageParam
 from core.fairness import protected_terms
 from core.llm import client as llm_client
 from core.schemas import CohortSummary, ResolvedProvider, TokenUsage
-from core.settings import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +70,7 @@ def _filter_cohort(summary: CohortSummary, names: set[str]) -> CohortSummary:
     return summary
 
 
-def _client(llm: ResolvedProvider | None = None) -> AsyncOpenAI:
+def _client(llm: ResolvedProvider) -> AsyncOpenAI:
     return llm_client(llm, timeout=COHORT_TIMEOUT_S)
 
 
@@ -79,11 +78,10 @@ async def summarize_cohort(
     job_title: str,
     rubric: list[dict],
     candidates: list[tuple[str, str]],
-    llm: ResolvedProvider | None = None,
+    llm: ResolvedProvider,
 ) -> tuple[CohortSummary, TokenUsage]:
-    settings = get_settings()
     client = _client(llm)
-    model = (llm.model if llm else "") or settings.llm_summary_model
+    model = llm.model
     names = {_scrub(name) for name, _ in candidates}
 
     messages: list[ChatCompletionMessageParam] = [

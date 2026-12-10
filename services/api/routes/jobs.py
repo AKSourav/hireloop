@@ -10,15 +10,13 @@ from core.cohort_summarizer import summarize_cohort
 from core.db import get_session
 from core.job_drafter import draft_job
 from core.llm import provider_detail
-from core.models import Account, Application, AuditEvent, Job, Organization, Secret
+from core.models import Application, AuditEvent, Job, Organization, ProviderProfile
 from core.permissions import Permission
-from core.providers import ProviderNotConfigured, merge_selection, resolve_org_llm
+from core.providers import ProviderNotConfigured, account_id_for_org, resolve_default_llm
 from core.resumes import READY, current_resume
-from core.schemas import CohortNote, ProviderSelection, QuestionPlan, Rubric, ShortlistRules
-from core.settings import get_settings
+from core.schemas import CohortNote, QuestionPlan, Rubric, ShortlistRules
 from core.shortlist import apply_rules, qualifies, ranked_select, rules_of
 from services.api.authz import TenantContext, require
-from services.api.routes.provider_config import check_secrets
 from services.api.routes.tenant import ApplicationOut
 
 router = APIRouter(prefix="/tenants/{org_id}", tags=["jobs"])
@@ -28,17 +26,37 @@ class JobRequest(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     rubric: Rubric
     question_plan: QuestionPlan
+    provider_profile_id: UUID | None = None
 
 
 class JobOut(BaseModel):
     job_id: UUID
     title: str
+    provider_profile_id: UUID | None = None
     created_at: datetime
 
 
 class JobDetailOut(JobOut):
     rubric: list
     question_plan: dict
+
+
+async def _valid_profile_id(
+    session: AsyncSession, org_id: UUID, profile_id: UUID | None
+) -> UUID | None:
+    if profile_id is None:
+        return None
+    organization = await session.get(Organization, org_id)
+    if organization is None:
+        raise HTTPException(status_code=404, detail="not found")
+    found = await session.scalar(
+        select(ProviderProfile.id).where(
+            ProviderProfile.id == profile_id, ProviderProfile.account_id == organization.account_id
+        )
+    )
+    if found is None:
+        raise HTTPException(status_code=404, detail="provider profile not found")
+    return profile_id
 
 
 class JobDraftRequest(BaseModel):
@@ -58,17 +76,19 @@ async def create_job(
     context: TenantContext = Depends(require(Permission.JOB_WRITE)),
     session: AsyncSession = Depends(get_session),
 ) -> JobOut:
+    provider_profile_id = await _valid_profile_id(session, context.org_id, body.provider_profile_id)
     job = Job(
         org_id=context.org_id,
         title=body.title,
         rubric=body.rubric.model_dump(mode="json"),
         question_plan=body.question_plan.model_dump(mode="json"),
+        provider_profile_id=provider_profile_id,
     )
     session.add(job)
     await session.commit()
     await session.refresh(job)
 
-    return JobOut(job_id=job.id, title=job.title, created_at=job.created_at)
+    return JobOut(job_id=job.id, title=job.title, provider_profile_id=job.provider_profile_id, created_at=job.created_at)
 
 
 @router.get("/jobs", response_model=list[JobOut])
@@ -88,7 +108,10 @@ async def list_jobs(
         )
     ).all()
 
-    return [JobOut(job_id=job.id, title=job.title, created_at=job.created_at) for job in jobs]
+    return [
+        JobOut(job_id=job.id, title=job.title, provider_profile_id=job.provider_profile_id, created_at=job.created_at)
+        for job in jobs
+    ]
 
 
 @router.post("/jobs/drafts", response_model=JobDraftOut)
@@ -97,19 +120,14 @@ async def draft_a_job(
     context: TenantContext = Depends(require(Permission.JOB_WRITE)),
     session: AsyncSession = Depends(get_session),
 ) -> JobDraftOut:
-    organization = await session.get(Organization, context.org_id)
-    llm = None
-    if organization is not None:
-        try:
-            llm = await resolve_org_llm(session, organization)
-        except ProviderNotConfigured:
-            llm = None
-
-    settings = get_settings()
-    api_key = llm.api_key if llm else settings.llm_api_key
-    model = (llm.model if llm else "") or settings.llm_summary_model
-    if not api_key or not model:
-        raise HTTPException(status_code=503, detail="AI drafting is not configured on this server")
+    try:
+        account_id = await account_id_for_org(session, context.org_id)
+        llm = await resolve_default_llm(session, account_id)
+    except ProviderNotConfigured:
+        raise HTTPException(
+            status_code=503,
+            detail="AI drafting is not configured — set a default provider profile for this account",
+        )
 
     try:
         draft = await draft_job(body.title, body.description, llm)
@@ -138,6 +156,32 @@ async def get_job(
     return JobDetailOut(
         job_id=job.id,
         title=job.title,
+        provider_profile_id=job.provider_profile_id,
+        created_at=job.created_at,
+        rubric=job.rubric,
+        question_plan=job.question_plan,
+    )
+
+
+@router.put("/jobs/{job_id}", response_model=JobDetailOut)
+async def update_job(
+    job_id: UUID,
+    body: JobRequest,
+    context: TenantContext = Depends(require(Permission.JOB_WRITE)),
+    session: AsyncSession = Depends(get_session),
+) -> JobDetailOut:
+    job = await _job_in_org(session, context.org_id, job_id)
+
+    job.title = body.title
+    job.rubric = body.rubric.model_dump(mode="json")
+    job.question_plan = body.question_plan.model_dump(mode="json")
+    await session.commit()
+    await session.refresh(job)
+
+    return JobDetailOut(
+        job_id=job.id,
+        title=job.title,
+        provider_profile_id=job.provider_profile_id,
         created_at=job.created_at,
         rubric=job.rubric,
         question_plan=job.question_plan,
@@ -175,13 +219,25 @@ async def list_job_candidates(
     session: AsyncSession = Depends(get_session),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    q: str | None = Query(default=None, max_length=200),
+    stage: str | None = Query(default=None, max_length=50),
+    qualifies_filter: bool | None = Query(default=None, alias="qualifies"),
 ) -> list[JobCandidateOut]:
     job = await _job_in_org(session, context.org_id, job_id)
     rules = rules_of(job)
 
     rows = (
         await session.execute(
-            ranked_select(context.org_id, job.id).limit(limit).offset(offset)
+            ranked_select(
+                context.org_id,
+                job.id,
+                q=q,
+                stage=stage,
+                qualifies_filter=qualifies_filter,
+                rules=rules,
+            )
+            .limit(limit)
+            .offset(offset)
         )
     ).all()
 
@@ -295,20 +351,13 @@ async def summarize_candidates(
             detail=f"no extracted resume yet for: {', '.join(sorted(missing))}",
         )
 
-    organization = await session.get(Organization, context.org_id)
-    llm = None
-    if organization is not None:
-        try:
-            llm = await resolve_org_llm(session, organization)
-        except ProviderNotConfigured:
-            llm = None
-
-    settings = get_settings()
-    api_key = llm.api_key if llm else settings.llm_api_key
-    model = (llm.model if llm else "") or settings.llm_summary_model
-    if not api_key or not model:
+    try:
+        account_id = await account_id_for_org(session, context.org_id)
+        llm = await resolve_default_llm(session, account_id)
+    except ProviderNotConfigured:
         raise HTTPException(
-            status_code=503, detail="AI summaries are not configured on this server"
+            status_code=503,
+            detail="AI summaries are not configured — set a default provider profile for this account",
         )
 
     try:
@@ -340,93 +389,47 @@ async def summarize_candidates(
         recommendation=summary.recommendation,
     )
 
-
-class JobSecretOut(BaseModel):
-    secret_id: UUID
-    name: str
-    last4: str
+class JobProviderProfileRequest(BaseModel):
+    provider_profile_id: UUID | None = None
 
 
-class JobProvidersOut(BaseModel):
+class JobProviderProfileOut(BaseModel):
     job_id: UUID
-    selection: ProviderSelection
-    inherited: ProviderSelection
-    secrets: list[JobSecretOut]
+    provider_profile_id: UUID | None = None
 
 
-class JobProvidersRequest(BaseModel):
-    selection: ProviderSelection = ProviderSelection()
-
-
-async def _job_providers(
-    session: AsyncSession, context: TenantContext, job: Job
-) -> JobProvidersOut:
-    organization = await session.get(Organization, context.org_id)
-    account_id = organization.account_id if organization else None
-    account = await session.get(Account, account_id) if account_id else None
-
-    rows = (
-        (
-            await session.scalars(
-                select(Secret).where(Secret.account_id == account_id).order_by(Secret.name)
-            )
-        ).all()
-        if account_id
-        else []
-    )
-
-    return JobProvidersOut(
-        job_id=job.id,
-        selection=ProviderSelection.model_validate(job.provider_config or {}),
-        inherited=merge_selection(
-            organization.provider_config if organization else None,
-            account.provider_config if account else None,
-        ),
-        secrets=[
-            JobSecretOut(secret_id=row.id, name=row.name, last4=row.last4) for row in rows
-        ],
-    )
-
-
-@router.get("/jobs/{job_id}/provider-settings", response_model=JobProvidersOut)
-async def read_job_providers(
+@router.get("/jobs/{job_id}/provider-profile", response_model=JobProviderProfileOut)
+async def get_job_provider_profile(
     job_id: UUID,
+    context: TenantContext = Depends(require(Permission.JOB_READ)),
+    session: AsyncSession = Depends(get_session),
+) -> JobProviderProfileOut:
+    job = await _job_in_org(session, context.org_id, job_id)
+    return JobProviderProfileOut(job_id=job.id, provider_profile_id=job.provider_profile_id)
+
+
+@router.put("/jobs/{job_id}/provider-profile", response_model=JobProviderProfileOut)
+async def set_job_provider_profile(
+    job_id: UUID,
+    body: JobProviderProfileRequest,
     context: TenantContext = Depends(require(Permission.JOB_WRITE)),
     session: AsyncSession = Depends(get_session),
-) -> JobProvidersOut:
-    job = await session.scalar(select(Job).where(Job.id == job_id, Job.org_id == context.org_id))
-    if job is None:
-        raise HTTPException(status_code=404, detail="not found")
-    return await _job_providers(session, context, job)
+) -> JobProviderProfileOut:
+    job = await _job_in_org(session, context.org_id, job_id)
+    job.provider_profile_id = await _valid_profile_id(session, context.org_id, body.provider_profile_id)
 
-
-@router.put("/jobs/{job_id}/provider-settings", response_model=JobProvidersOut)
-async def write_job_providers(
-    job_id: UUID,
-    body: JobProvidersRequest,
-    context: TenantContext = Depends(require(Permission.JOB_WRITE)),
-    session: AsyncSession = Depends(get_session),
-) -> JobProvidersOut:
-    job = await session.scalar(select(Job).where(Job.id == job_id, Job.org_id == context.org_id))
-    if job is None:
-        raise HTTPException(status_code=404, detail="not found")
-
-    organization = await session.get(Organization, context.org_id)
-    if organization is None:
-        raise HTTPException(status_code=404, detail="not found")
-    await check_secrets(session, organization.account_id, body.selection)
-
-    job.provider_config = body.selection.model_dump(mode="json", exclude_none=True)
     session.add(
         AuditEvent(
             org_id=context.org_id,
             actor_user_id=context.user.id,
             entity_type="job",
             entity_id=job.id,
-            event_type="provider_settings_updated",
-            payload={"scope": "job"},
+            event_type="provider_profile_selected",
+            payload={
+                "provider_profile_id": str(job.provider_profile_id) if job.provider_profile_id else None
+            },
         )
     )
     await session.commit()
 
-    return await _job_providers(session, context, job)
+    return JobProviderProfileOut(job_id=job.id, provider_profile_id=job.provider_profile_id)

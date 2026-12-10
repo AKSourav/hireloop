@@ -4,10 +4,9 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.models import Account, Job, Organization, Secret
-from core.schemas import ProviderSelection, ResolvedProvider, SlotConfig
+from core.models import Job, Organization, ProviderProfile
+from core.schemas import ResolvedProvider
 from core.secrets import decrypt_secret
-from core.settings import get_settings
 
 SLOTS = ("stt", "tts", "llm_call", "llm_summary")
 
@@ -44,10 +43,6 @@ CATALOGUE: dict[str, dict[str, dict]] = {
     },
 }
 
-ENV_KEYS = {"deepgram": "deepgram_api_key", "cartesia": "tts_api_key", "openai": "llm_api_key"}
-
-ENV_MODEL = {"llm_call": "llm_call_model", "llm_summary": "llm_summary_model"}
-
 
 class ProviderNotConfigured(Exception):
     pass
@@ -65,87 +60,60 @@ def catalogue() -> dict:
     return CATALOGUE
 
 
-def merge_slot(job: SlotConfig, org: SlotConfig) -> SlotConfig:
-    merged = {
-        field: getattr(job, field) if getattr(job, field) is not None else getattr(org, field)
-        for field in SlotConfig.model_fields
-    }
-    return SlotConfig(**merged)
-
-
-def merge_selection(*configs: dict | None) -> ProviderSelection:
-    merged = ProviderSelection()
-    for config in reversed(configs):
-        nearer = ProviderSelection.model_validate(config or {})
-        merged = ProviderSelection(
-            **{slot: merge_slot(getattr(nearer, slot), getattr(merged, slot)) for slot in SLOTS}
-        )
-    return merged
-
-
-async def _secrets(session: AsyncSession, account_id: UUID) -> dict[UUID, Secret]:
-    rows = (await session.scalars(select(Secret).where(Secret.account_id == account_id))).all()
-    return {row.id: row for row in rows}
-
-
-def _resolve_slot(slot: str, config: SlotConfig, secrets: dict[UUID, Secret]) -> ResolvedProvider:
-    settings = get_settings()
-    provider = config.provider
+def _resolve_slot(slot: str, profile: ProviderProfile) -> ResolvedProvider:
+    provider = getattr(profile, f"{slot}_provider")
     if provider is None:
-        raise ProviderNotConfigured(f"no provider selected for {slot}; choose one at the job, organization, or account level")
+        raise ProviderNotConfigured(f"provider profile '{profile.name}' has no provider selected for {slot}")
     if provider not in CATALOGUE[slot]:
         raise ProviderNotConfigured(f"{slot} provider {provider} is not supported")
 
-    if config.secret_id is not None:
-        secret = secrets.get(config.secret_id)
-        if secret is None:
-            raise ProviderNotConfigured(f"{slot} points at a secret that no longer exists")
-        api_key = decrypt_secret(secret.ciphertext)
-    else:
-        env_field = ENV_KEYS.get(provider)
-        api_key = getattr(settings, env_field) if env_field else ""
-        if not api_key:
-            raise ProviderNotConfigured(f"no secret configured for {slot}")
+    ciphertext = getattr(profile, f"{slot}_api_key_ciphertext")
+    if not ciphertext:
+        raise ProviderNotConfigured(f"provider profile '{profile.name}' has no API key for {slot}")
+    api_key = decrypt_secret(ciphertext)
 
-    model = config.model or (getattr(settings, ENV_MODEL[slot]) if slot in ENV_MODEL else "")
-    voice_id = config.voice_id or (settings.tts_voice_id or None if slot == "tts" else None)
+    model = "" if slot == "tts" else (getattr(profile, f"{slot}_model") or "")
+    voice_id = profile.tts_voice_id if slot == "tts" else None
+    base_url = getattr(profile, f"{slot}_base_url")
 
     return ResolvedProvider(
         provider=provider,
-        model=model or "",
+        model=model,
         api_key=api_key,
-        base_url=config.base_url or (settings.llm_base_url or None if slot in ENV_MODEL else None),
+        base_url=base_url,
         voice_id=voice_id,
     )
 
 
-async def resolve_org_llm(
-    session: AsyncSession, organization: Organization
+async def account_id_for_org(session: AsyncSession, org_id: UUID) -> UUID:
+    organization = await session.get(Organization, org_id)
+    if organization is None:
+        raise ProviderNotConfigured("organization not found")
+    return organization.account_id
+
+
+async def resolve_providers_for_job(session: AsyncSession, job: Job) -> ResolvedProviders:
+    if job.provider_profile_id is None:
+        raise ProviderNotConfigured("this job has no provider profile selected")
+    profile = await session.get(ProviderProfile, job.provider_profile_id)
+    if profile is None:
+        raise ProviderNotConfigured("this job's provider profile no longer exists")
+    return ResolvedProviders(**{slot: _resolve_slot(slot, profile) for slot in SLOTS})
+
+
+async def resolve_default_profile(session: AsyncSession, account_id: UUID) -> ProviderProfile:
+    profile = await session.scalar(
+        select(ProviderProfile).where(
+            ProviderProfile.account_id == account_id, ProviderProfile.is_default.is_(True)
+        )
+    )
+    if profile is None:
+        raise ProviderNotConfigured("no default provider profile is set for this account")
+    return profile
+
+
+async def resolve_default_llm(
+    session: AsyncSession, account_id: UUID, slot: str = "llm_summary"
 ) -> ResolvedProvider:
-    account = await session.get(Account, organization.account_id)
-    if account is None:
-        raise ProviderNotConfigured("organization has no account")
-
-    selection = merge_selection(organization.provider_config, account.provider_config)
-    secrets = await _secrets(session, account.id)
-
-    return _resolve_slot("llm_summary", selection.llm_summary, secrets)
-
-
-async def resolve_providers(
-    session: AsyncSession, organization: Organization, job: Job | None
-) -> ResolvedProviders:
-    account = await session.get(Account, organization.account_id)
-    if account is None:
-        raise ProviderNotConfigured("organization has no account")
-
-    selection = merge_selection(
-        job.provider_config if job else None,
-        organization.provider_config,
-        account.provider_config,
-    )
-    secrets = await _secrets(session, account.id)
-
-    return ResolvedProviders(
-        **{slot: _resolve_slot(slot, getattr(selection, slot), secrets) for slot in SLOTS}
-    )
+    profile = await resolve_default_profile(session, account_id)
+    return _resolve_slot(slot, profile)

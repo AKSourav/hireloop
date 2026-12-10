@@ -5,7 +5,7 @@ from typing import Literal
 import pytest
 from pydantic import ValidationError
 
-from core.schemas import CallSummary, RubricScore, Turn
+from core.schemas import CallSummary, ResolvedProvider, RubricScore, Turn
 from core.summarizer import (
     BEGIN_FENCE,
     END_FENCE,
@@ -15,6 +15,8 @@ from core.summarizer import (
     _render_transcript,
     summarize_transcript,
 )
+
+LLM = ResolvedProvider(provider="openai", model="gpt-4o", api_key="test-key")
 
 RUBRIC = [{"dimension": "depth", "weight": 2, "description": "technical depth"}]
 QUESTION_PLAN = {"questions": [{"id": "q_notice", "extract": ["notice_period_days", "current_ctc"]}]}
@@ -115,7 +117,7 @@ def test_fence_lookalikes_are_stripped():
 async def test_transcript_is_sent_as_a_separate_user_message(fake_client):
     client = fake_client([summary_json()])
 
-    await summarize_transcript("Engineer", RUBRIC, QUESTION_PLAN, [turn("hello")])
+    await summarize_transcript("Engineer", RUBRIC, QUESTION_PLAN, [turn("hello")], LLM)
 
     roles = [message["role"] for message in client.calls[0]]
     assert roles == ["system", "user"]
@@ -127,7 +129,7 @@ async def test_transcript_is_sent_as_a_separate_user_message(fake_client):
 async def test_invalid_response_is_retried_with_the_error(fake_client):
     client = fake_client([summary_json(score=5.0), summary_json(score=0.8)])
 
-    summary, usage = await summarize_transcript("Engineer", RUBRIC, QUESTION_PLAN, [turn("hello")])
+    summary, usage = await summarize_transcript("Engineer", RUBRIC, QUESTION_PLAN, [turn("hello")], LLM)
 
     assert summary.rubric_scores[0].score == 0.8
     assert [message["role"] for message in client.calls[1]] == ["system", "user", "assistant", "user"]
@@ -138,7 +140,7 @@ async def test_invalid_response_is_retried_with_the_error(fake_client):
 async def test_usage_is_returned(fake_client):
     fake_client([summary_json()])
 
-    _, usage = await summarize_transcript("Engineer", RUBRIC, QUESTION_PLAN, [turn("hello")])
+    _, usage = await summarize_transcript("Engineer", RUBRIC, QUESTION_PLAN, [turn("hello")], LLM)
 
     assert usage.prompt_tokens == 100
     assert usage.completion_tokens == 20
@@ -149,6 +151,6 @@ async def test_persistently_invalid_response_raises(fake_client):
     client = fake_client([summary_json(score=5.0)] * MAX_ATTEMPTS)
 
     with pytest.raises(ValueError):
-        await summarize_transcript("Engineer", RUBRIC, QUESTION_PLAN, [turn("hello")])
+        await summarize_transcript("Engineer", RUBRIC, QUESTION_PLAN, [turn("hello")], LLM)
 
     assert len(client.calls) == MAX_ATTEMPTS

@@ -26,7 +26,7 @@ from core.storage import Storage
 ACCOUNT_NAME = "Acme Group"
 ORG_NAME = "Acme Fintech"
 HR_EMAIL = "hr@acme.test"
-PLATFORM_ADMIN_EMAIL = "root@aihr.test"
+PLATFORM_ADMIN_EMAIL = "root@hireloop.test"
 
 SENIOR_BACKEND_JOB = {
     "title": "Senior Backend Engineer",
