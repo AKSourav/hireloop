@@ -269,7 +269,7 @@ function fillOrgSelect() {
   const select = $("org-select");
   select.replaceChildren(...state.me.memberships.map((m) => h("option", { value: m.org_id }, m.org_name)));
   if (state.org) {
-    select.append(new Option("+ New tenant…", NEW_TENANT));
+    if (can("tenant:create")) select.append(new Option("+ New tenant…", NEW_TENANT));
     select.value = state.org.org_id;
   }
   select.disabled = false;
@@ -299,6 +299,8 @@ async function route() {
       await teamView();
     } else if (parts[0] === "providers") {
       await providerProfilesView();
+    } else if (parts[0] === "tenants" && parts[1] === "new") {
+      newTenantView();
     } else if (parts[0] === "jobs" && parts[1] === "new") {
       await newJobView();
     } else if (parts[0] === "jobs" && parts[1]) {
@@ -1498,9 +1500,14 @@ function profileSlotEditor(slot, label, why, stored) {
     return entry[chosen] || { field: "model", options: [] };
   }
 
+  // The stored model/voice_id belongs to the slot's *original* provider. If the user has
+  // since switched providers, that value almost certainly isn't one of the new provider's
+  // options (picker() would show it as a stale "Custom" entry), so only seed it back in
+  // when the provider dropdown is still on the value it started on.
   function drawValue() {
     const spec = fieldFor();
-    const current = spec.field === "voice_id" ? stored.voice_id : stored.model;
+    const onOriginalProvider = provider.read() === (stored.provider || null);
+    const current = onOriginalProvider ? (spec.field === "voice_id" ? stored.voice_id : stored.model) : "";
     value = picker(spec.options.map((o) => ({ value: o, label: o })), { value: current || "", blank: "None selected" });
     valueHost.replaceChildren(
       h("label", { class: "field-label" }, spec.field === "voice_id" ? "Voice" : "Model"),
@@ -2646,27 +2653,58 @@ $("logout-btn").addEventListener("click", async () => {
 });
 const NEW_TENANT = "__new_tenant__";
 
-async function createTenant() {
-  const name = prompt("Name the new tenant");
-  if (!name || !name.trim()) return false;
-  try {
-    const created = await api("POST", `/accounts/${state.org.account_id}/tenants`, { name: name.trim() });
-    state.me = await api("GET", "/me");
-    state.org = state.me.memberships.find((m) => m.org_id === created.org_id) || state.org;
-    remember(state.org.org_id);
-    fillOrgSelect();
-    toast(`${created.name} is ready.`, "ok");
-    return true;
-  } catch (err) {
-    if (err.status !== 401) toast(err.message, "bad");
-    return false;
+// A full-page form rather than a native prompt() dialog — Electron's renderer never
+// implements window.prompt() (unlike alert()/confirm()), so it would silently no-op.
+function newTenantView() {
+  const name = h("input", { class: "input", maxlength: "200", placeholder: "Acme Fintech" });
+  const error = h("p", { class: "error" });
+  error.hidden = true;
+  const saveBtn = h("button", { class: "btn btn-primary", type: "submit" }, "Create tenant");
+
+  async function save() {
+    const trimmed = name.value.trim();
+    if (!trimmed) return;
+    error.hidden = true;
+    saveBtn.disabled = true;
+    saveBtn.textContent = "Creating…";
+    try {
+      const created = await api("POST", `/accounts/${state.org.account_id}/tenants`, { name: trimmed });
+      state.me = await api("GET", "/me");
+      state.org = state.me.memberships.find((m) => m.org_id === created.org_id) || state.org;
+      remember(state.org.org_id);
+      fillOrgSelect();
+      toast(`${created.name} is ready.`, "ok");
+      location.hash = "#/applications";
+      route();
+    } catch (err) {
+      if (err.status === 401) return;
+      error.hidden = false;
+      error.textContent = err.message;
+    } finally {
+      saveBtn.disabled = false;
+      saveBtn.textContent = "Create tenant";
+    }
   }
+
+  render(
+    h("a", { class: "crumb", href: "#/applications", onclick: fillOrgSelect }, "← Back"),
+    h("div", { class: "page-head" },
+      h("div", {}, h("h1", {}, "New tenant"),
+        h("div", { class: "sub" }, "A tenant is a separate workspace of jobs, candidates and calls within this account."))),
+    h("form", { onsubmit: (e) => { e.preventDefault(); save(); } },
+      h("div", { class: "card" },
+        h("div", { class: "card-body" },
+          h("label", { class: "field-label" }, "Name"), name,
+          h("div", { class: "actions", style: "margin-top:12px" }, saveBtn),
+          error))));
+
+  name.focus();
 }
 
-$("org-select").addEventListener("change", async (e) => {
+$("org-select").addEventListener("change", (e) => {
   if (e.target.value === NEW_TENANT) {
-    if (!(await createTenant())) fillOrgSelect();
-    location.hash = "#/applications";
+    fillOrgSelect();
+    location.hash = "#/tenants/new";
     return route();
   }
   state.org = state.me.memberships.find((m) => m.org_id === e.target.value) || null;

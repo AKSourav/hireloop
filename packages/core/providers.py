@@ -10,10 +10,18 @@ from core.secrets import decrypt_secret
 
 SLOTS = ("stt", "tts", "llm_call", "llm_summary")
 
+# Keep this in lockstep with services/agent/providers.py's build_stt/build_tts/build_llm —
+# every entry here must have a matching branch there, and vice versa, or a profile can be
+# saved pointing at a provider the agent can't actually dial.
 CATALOGUE: dict[str, dict[str, dict]] = {
     "stt": {
         "deepgram": {"label": "Deepgram", "field": "model", "options": ["nova-3", "nova-2", "enhanced"]},
         "openai": {"label": "Whisper (OpenAI)", "field": "model", "options": ["whisper-1"]},
+        "assemblyai": {
+            "label": "AssemblyAI",
+            "field": "model",
+            "options": ["universal-3-6-pro", "universal-streaming-english", "universal-streaming-multilingual"],
+        },
     },
     "tts": {
         "elevenlabs": {
@@ -26,6 +34,11 @@ CATALOGUE: dict[str, dict[str, dict]] = {
             "field": "voice_id",
             "options": ["British Lady", "Friendly Sidekick"],
         },
+        "rime": {
+            "label": "Rime",
+            "field": "voice_id",
+            "options": ["cove", "lyra"],
+        },
     },
     "llm_call": {
         "openai": {
@@ -33,12 +46,32 @@ CATALOGUE: dict[str, dict[str, dict]] = {
             "field": "model",
             "options": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
         },
+        "anthropic": {
+            "label": "Anthropic",
+            "field": "model",
+            "options": ["claude-3-5-haiku-20241022", "claude-sonnet-4-6", "claude-3-5-sonnet-20241022"],
+        },
+        "google": {
+            "label": "Google Gemini",
+            "field": "model",
+            "options": ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.0-flash-001"],
+        },
     },
     "llm_summary": {
         "openai": {
             "label": "OpenAI-compatible",
             "field": "model",
             "options": ["gpt-4o", "gpt-4.1", "o3-mini"],
+        },
+        "anthropic": {
+            "label": "Anthropic",
+            "field": "model",
+            "options": ["claude-sonnet-4-6", "claude-opus-4-6", "claude-3-7-sonnet-20250219"],
+        },
+        "google": {
+            "label": "Google Gemini",
+            "field": "model",
+            "options": ["gemini-2.5-pro-preview-05-06", "gemini-3.8-flash"],
         },
     },
 }

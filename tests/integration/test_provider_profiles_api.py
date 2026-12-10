@@ -105,7 +105,7 @@ async def test_an_owner_can_create_a_profile(client, session, two_tenants):
     assert "key-stt" not in created.text
     assert '"api_key":' not in created.text
 
-    row = await session.scalar(select(ProviderProfile).where(ProviderProfile.name == "Primary"))
+    row = await session.scalar(select(ProviderProfile).where(ProviderProfile.id == uuid.UUID(body["profile_id"])))
     assert row is not None
     assert decrypt_secret(row.stt_api_key_ciphertext) == "key-stt"
 

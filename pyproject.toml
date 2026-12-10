@@ -26,6 +26,10 @@ dependencies = [
     "python-multipart==0.0.34",
     "pypdf==7.2.0",
     "mcp==2.3.0",
+    "livekit-plugins-assemblyai>=1.8.9",
+    "livekit-plugins-rime>=1.8.9",
+    "livekit-plugins-anthropic>=1.8.9",
+    "livekit-plugins-google>=1.8.9",
 ]
 
 [tool.uv]
